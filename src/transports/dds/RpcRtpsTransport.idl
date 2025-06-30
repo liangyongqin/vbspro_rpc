@@ -1,0 +1,10 @@
+module vbs {
+	module rpc {
+		module transport {
+			struct RpcRtpsMessage
+			{
+				string message;
+			};
+		};
+	};
+};
