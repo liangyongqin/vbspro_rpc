@@ -842,6 +842,7 @@ int32_t vbs::rpc::transport::TCPProxyTransport::sync_send(const char* const inte
                 //非超时，由于连接断开无法接收对应响应故不等待超时结果直接返回错误
                 RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::SERVER_NOT_FOUND,
                             "ERROR: sync response err because remote server not found: " << serverAddress_);
+                sync_thread_lock.unlock();
                 return vbs::rpc::ReturnMessage::SERVER_NOT_FOUND;
             }
         } else {

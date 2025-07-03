@@ -606,13 +606,13 @@ RpcAsyncTaskQueue::RpcAsyncTaskQueue(ProxyTransport* in_proxy_transport)
 
 RpcAsyncTaskQueue::~RpcAsyncTaskQueue() {
     stop();
-    if (io_context_) {
-        delete io_context_;
-        io_context_ = nullptr;
-    }
     if (work_) {
         delete work_;
         work_ = nullptr;
+    }
+    if (io_context_) {
+        delete io_context_;
+        io_context_ = nullptr;
     }
 }
 
