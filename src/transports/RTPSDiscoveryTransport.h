@@ -18,7 +18,6 @@
 #define INCLUDE_RPC_TRANSPORTS_RTPSDISCOVERYTRANSPORT_H_
 
 #include <cstdint>
-#include <thread>
 #include <mutex>
 #include <utils/Messages.h>
 #include "DiscoveryTransport.h"

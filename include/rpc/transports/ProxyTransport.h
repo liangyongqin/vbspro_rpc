@@ -142,10 +142,17 @@ class RPC_DllAPI ProxyTransport {
 
     // 注册函数，将回调函数和字符串键注册到map中
     void registerCallback(const std::string& key, CallbackFunctionImpl callback) {
+        std::unique_lock<std::mutex> lock(callbackImplMap_lock);
         callbackImplMap[key] = std::move(callback);
     }
 
+    void unregisterCallback(const std::string& key) {
+        std::unique_lock<std::mutex> lock(callbackImplMap_lock);
+        callbackImplMap.erase(key);
+    }
+
     CallbackFunctionImpl getEventCallback(const std::string& key) {
+        std::unique_lock<std::mutex> lock(callbackImplMap_lock);
         auto it = callbackImplMap.find(key);
         if (it != callbackImplMap.end()) {
             return it->second;
@@ -176,7 +183,7 @@ class RPC_DllAPI ProxyTransport {
     virtual int32_t fire_forget_send(const char* interface_name, const char* operation_name,
                                      const vbs::rpc::RpcMessageType* request) = 0;
 
-    virtual void heartbeat() = 0;
+    virtual void heartbeat(int32_t interval, int32_t threshold_count) = 0;
 
     virtual void clean_async() = 0;
 
@@ -209,12 +216,13 @@ class RPC_DllAPI ProxyTransport {
     OverTime Heartbeat_OverTime_Stat;
 
     /*!
-     * recv lock: receive message head and body; 
+     * recv lock: receive message head and body;
      * socket_lock: socket access and delete
      */
     std::mutex recv_lock;
     std::mutex socket_lock;
     std::mutex sync_thread_lock;
+    std::mutex callbackImplMap_lock;
     vbs::rpc::RpcHeader msg_head;
     // cdr
     vbsutil::ecdr::FastBuffer serializeBuffer;
@@ -222,11 +230,31 @@ class RPC_DllAPI ProxyTransport {
     int32_t connect_flag;
     bool delete_flag;
     bool close_flag;
-    uint32_t heartbeat_flag;
+    int32_t heartbeat_flag;
     vbs::rpc::ProxyMB* m_proxyMB;
     RpcAsyncTaskQueue* m_taskqueue;
     char* volatile rpc_message;
     volatile size_t rpc_message_size;
+
+    // 退避算法相关成员变量
+    std::chrono::steady_clock::time_point m_lastReconnectTime;               // 重连开始时间
+    std::chrono::milliseconds m_currentBackoffInterval;                      // 当前退避间隔
+    int m_reconnectCount;                                                    // 重连次数
+    static constexpr std::chrono::milliseconds INITIAL_INTERVAL {10};        // 初始间隔10ms
+    static constexpr std::chrono::milliseconds MAX_INTERVAL {3000};          // 最大间隔3秒
+    static constexpr std::chrono::milliseconds STEADY_PHASE_DURATION {500};  // 稳定阶段持续时间500ms
+
+ protected:
+    /**
+     * @brief 计算退避间隔时间
+     * @return 当前应该等待的毫秒数
+     */
+    std::chrono::milliseconds calculateBackoffInterval();
+
+    /**
+     * @brief 重置退避算法状态
+     */
+    void resetBackoffState();
 
  private:
     vbs::rpc::strategy::ThreadPoolStrategy* m_strategy;
@@ -245,7 +273,7 @@ class RpcAsyncTask {
 
     size_t getId() const { return id_; }
     void run();
-    virtual void execute(int32_t rpcErrno) = 0;
+    virtual void execute(int32_t rpcErrno) { (void)rpcErrno; }
     void cancel();
     bool isExecuted() const;
 
@@ -261,6 +289,9 @@ class RpcAsyncTask {
     int32_t seqnum;
     bool executed_;
     bool recv_pkt;
+    bool is_canceled = false;
+    std::mutex mutex_cond;
+    std::condition_variable cond_executed;
 };
 
 class RpcAsyncTaskNormal : public RpcAsyncTask {

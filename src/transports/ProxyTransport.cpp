@@ -21,6 +21,8 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <cmath>
+#include <limits>
 
 #include <client/ProxyMB.h>
 #include <transports/ProxyTransport.h>
@@ -66,6 +68,10 @@ RpcAsyncTask::RpcAsyncTask(std::string& in_interface_name, std::string& in_opera
       recv_pkt(false) {}
 
 RpcAsyncTask::~RpcAsyncTask() {
+    std::unique_lock<std::mutex> lock(mutex_cond);
+    if (!is_canceled) {
+        cond_executed.wait_for(lock, std::chrono::seconds(1), [this]() { return is_canceled; });
+    }
     if (timer_) {
         delete timer_;
         timer_ = nullptr;
@@ -74,12 +80,21 @@ RpcAsyncTask::~RpcAsyncTask() {
 
 void RpcAsyncTask::run() {
     executed_ = false;
+    is_canceled = false;
     timer_->expires_after(timeout_);
-    timer_->async_wait([this](const std::error_code& ec) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!ec && !executed_) {
-            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT, "handle recv err: async timeout reply msg");
-            execute(vbs::rpc::ReturnMessage::TIMEOUT);
+    timer_->async_wait([&](const std::error_code& ec) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!ec && !executed_) {
+                RpcLogWarning(RPC_CLIENT, "timer of async task is timeout");
+                execute(vbs::rpc::ReturnMessage::TIMEOUT);
+                // func_(vbs::rpc::ReturnMessage::TIMEOUT, nullptr);
+            }
+        }
+        {
+            std::unique_lock<std::mutex> lock(mutex_cond);
+            is_canceled = true;
+            cond_executed.notify_one();
         }
     });
 }
@@ -96,26 +111,25 @@ bool RpcAsyncTask::isExecuted() const {
 void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
     if (rpcErrno == vbs::rpc::ReturnMessage::TIMEOUT) {
         func_(rpcErrno, nullptr);
-        timer_->cancel();
+        cancel();
         return;
     }
     int32_t usr_ret = 0;
     if (executed_ && (recv_pkt == false)) {
         seqnum = 0;
-        if (m_proxyTransport->heartbeat_flag > CLIENT_HEARTBEAT_COUNT) {
-            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::SERVER_NOT_RESPONDING,
-                        "remote server is not responding");  // LCOV_EXCL_START
+        if (m_proxyTransport->heartbeat_flag > m_proxyTransport->m_proxyMB->m_heartbeat_threshold_count) {
+            RpcLogWarning(RPC_CLIENT, "remote server is not responding");  // LCOV_EXCL_START
             try {
                 func_(vbs::rpc::ReturnMessage::SERVER_NOT_RESPONDING, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         } else {
-            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT, "remote func timeout");
+            RpcLogWarning(RPC_CLIENT, "remote func timeout");
             try {
                 func_(vbs::rpc::ReturnMessage::TIMEOUT, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         }
     } else if ((!executed_) && (m_proxyTransport->close_flag == false)) {
@@ -123,10 +137,11 @@ void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
         size_t responseBufferUse = 0;
         char* responsebuf = (char*)calloc(m_proxyTransport->msg_head.body_len, sizeof(char));
         if (responsebuf == NULL) {
-            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::OUT_OF_RESOURCES, "mempool out of resources") try {
+            RpcLogWarning(RPC_CLIENT, "calloc out of resources");
+            try {
                 func_(vbs::rpc::ReturnMessage::OUT_OF_RESOURCES, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         }
         int retCode = m_proxyTransport->receive(responsebuf, m_proxyTransport->msg_head.body_len, responseBufferUse);
@@ -142,7 +157,7 @@ void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
                         dcdr.deserialize(interface_name_r);
                         dcdr.deserialize(operation_name_r);
                     } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::CATCH_EXCEPTION,
+                        RpcLogError(RPC_CLIENT, vbs::rpc::ReturnMessage::CATCH_EXCEPTION,
                                     "async send handle get interface&operation name caught exception: "
                                         << ex.what());  // LCOV_EXCL_STOP
                     }
@@ -162,19 +177,18 @@ void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
                             dcdr >> msg_tail;
                             usr_ret = server_func_ret;
                             if (msg_tail != RPCTAIL_MAGICNUM) {
-                                RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::MESSAGE_ERROR,
-                                            "remote msg tail err tail is: "
-                                                << std::to_string(msg_tail)  // LCOV_EXCL_START
-                                                << " local msg tail is"
-                                                << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_STOP
+                                RpcLogWarning(RPC_CLIENT, "remote msg tail err tail is: "
+                                                              << std::to_string(msg_tail)  // LCOV_EXCL_START
+                                                              << " local msg tail is"
+                                                              << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_STOP
                             }
-                        } catch (...) {                                                            // LCOV_EXCL_START
-                            RpcLogInfo(RPC_PROXY, "remote rpc server dose not support msg tail");  // LCOV_EXCL_STOP
+                        } catch (...) {                                                             // LCOV_EXCL_START
+                            RpcLogInfo(RPC_CLIENT, "remote rpc server dose not support msg tail");  // LCOV_EXCL_STOP
                         }
                         try {
                             func_(usr_ret, response_class);
                         } catch (...) {
-                            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION,
+                            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION,
                                         "catch exception from user callback");
                         }
                         delete response_class;
@@ -182,27 +196,25 @@ void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
                         if (code == 4) {
                             free(responsebuf);
                             seqnum = 0;
-                            timer_->cancel();  // 取消定时器
-                            RpcLogInfo(RPC_PROXY, "Async Task " << id_ << " executed immediately.");
+                            cancel();  // 取消定时器
+                            RpcLogDebug(RPC_CLIENT, "Async Task " << id_ << " executed immediately.");
                             return;
                         } else {
                             free(responsebuf);
-                            timer_->cancel();  // 取消定时器
-                            run();             // 重新启动定时器
-                            RpcLogInfo(RPC_PROXY, "Async Task " << id_ << " executed immediately.");
+                            timer_->expires_after(timeout_);
+                            RpcLogDebug(RPC_CLIENT, "Async Task " << id_ << " executed immediately.");
                             return;
                         }
                     } else {
                         m_proxyTransport->Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::MESSAGE_ERROR,
-                                    "ERROR: Bad reply, reply to other operation"
-                                        << " err name is: " << interface_name_r << operation_name_r
-                                        << " real name is: " << interface_name << operation_name);
+                        RpcLogWarning(RPC_CLIENT, "ERROR: Bad reply, reply to other operation"
+                                                      << " err name is: " << interface_name_r << operation_name_r
+                                                      << " real name is: " << interface_name << operation_name);
                         usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;
                         try {
                             func_(usr_ret, nullptr);  // LCOV_EXCL_STOP
                         } catch (...) {
-                            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION,
+                            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION,
                                         "catch exception from user callback");
                         }
                     }
@@ -213,10 +225,9 @@ void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
                     try {
                         dcdr.deserialize(err_return);
                         dcdr.deserialize(errormsg);
-                        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::SERVER_INTERNAL_ERROR,
-                                    "server return : " << err_return << " err: " << errormsg.data());
+                        RpcLogWarning(RPC_CLIENT, "server return : " << err_return << " err: " << errormsg.data());
                     } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::DESERIALIZE_FAILED,
+                        RpcLogError(RPC_CLIENT, vbs::rpc::ReturnMessage::DESERIALIZE_FAILED,
                                     "async send handle code -1 caught exception: " << ex.what());
                         err_return = vbs::rpc::ReturnMessage::DESERIALIZE_FAILED;  // LCOV_EXCL_STOP
                     }
@@ -224,26 +235,25 @@ void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
                     try {
                         func_(usr_ret, nullptr);
                     } catch (...) {
-                        RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                        RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
                     }
                     free(responsebuf);
                     seqnum = 0;
-                    timer_->cancel();  // 取消定时器
+                    cancel();  // 取消定时器
                     return;
                 } else {
                     m_proxyTransport->Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                    RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::MESSAGE_ERROR,
-                                "ERROR: CDR message is not a reply or error message");
+                    RpcLogWarning(RPC_CLIENT, "ERROR: CDR message is not a reply or error message");
                     usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;
                     try {
                         func_(usr_ret, nullptr);
                     } catch (...) {
-                        RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                        RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
                     }
                     free(responsebuf);
                     seqnum = 0;
-                    timer_->cancel();  // 取消定时器
-                    return;            // LCOV_EXCL_STOP
+                    cancel();  // 取消定时器
+                    return;    // LCOV_EXCL_STOP
                 }
             }
         } else {
@@ -251,20 +261,20 @@ void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
             try {
                 func_(usr_ret, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         }
         free(responsebuf);  // LCOV_EXCL_STOP
     } else if ((!executed_) && (m_proxyTransport->close_flag == true)) {
         seqnum = 0;
         m_proxyTransport->recv_lock.unlock();
-        RpcLogError(RPC_CLIENT, vbs::rpc::ReturnMessage::CONNECTION_CLOSE, "connection close and clean async wait");
+        RpcLogWarning(RPC_CLIENT, "connection close and clean async wait");
         try {
             func_(vbs::rpc::ReturnMessage::CONNECTION_CLOSE, nullptr);
         } catch (...) {
-            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
         }
-        timer_->cancel();  // 取消定时器
+        cancel();  // 取消定时器
         return;
     }
 }
@@ -272,26 +282,26 @@ void RpcAsyncTaskNormal::execute(int32_t rpcErrno) {
 void RpcAsyncTaskUnified::execute(int32_t rpcErrno) {
     if (rpcErrno == vbs::rpc::ReturnMessage::TIMEOUT) {
         func_(rpcErrno, nullptr);
-        timer_->cancel();
+        cancel();
         return;
     }
 
     int32_t usr_ret = 0;
     if (executed_ && (recv_pkt == false)) {
         seqnum = 0;
-        if (m_proxyTransport->heartbeat_flag > CLIENT_HEARTBEAT_COUNT) {
-            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::SERVER_NOT_RESPONDING, "remote server is not responding");
+        if (m_proxyTransport->heartbeat_flag > m_proxyTransport->m_proxyMB->m_heartbeat_threshold_count) {
+            RpcLogWarning(RPC_CLIENT, "remote server is not responding");
             try {
                 func_(vbs::rpc::ReturnMessage::SERVER_NOT_RESPONDING, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         } else {
-            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT, "remote func timeout");
+            RpcLogWarning(RPC_CLIENT, "remote func timeout");
             try {
                 func_(vbs::rpc::ReturnMessage::TIMEOUT, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         }
     } else if ((!executed_) && (m_proxyTransport->close_flag == false)) {
@@ -312,7 +322,7 @@ void RpcAsyncTaskUnified::execute(int32_t rpcErrno) {
                         dcdr.deserialize(interface_name_r);
                         dcdr.deserialize(operation_name_r);
                     } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                        RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                                     "async send handle get interface&operation name caught exception: "
                                         << ex.what());  // LCOV_EXCL_STOP
                     }
@@ -333,45 +343,42 @@ void RpcAsyncTaskUnified::execute(int32_t rpcErrno) {
                             usr_ret = server_func_ret;
 
                             if (msg_tail != RPCTAIL_MAGICNUM) {
-                                RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                            "remote msg tail err tail is: "
-                                                << std::to_string(msg_tail)  // LCOV_EXCL_START
-                                                << " local msg tail is"
-                                                << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_STOP
+                                RpcLogWarning(RPC_CLIENT, "remote msg tail err tail is: "
+                                                              << std::to_string(msg_tail)  // LCOV_EXCL_START
+                                                              << " local msg tail is"
+                                                              << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_STOP
                             }
-                        } catch (...) {                                                            // LCOV_EXCL_START
-                            RpcLogInfo(RPC_PROXY, "remote rpc server dose not support msg tail");  // LCOV_EXCL_STOP
+                        } catch (...) {                                                             // LCOV_EXCL_START
+                            RpcLogInfo(RPC_CLIENT, "remote rpc server dose not support msg tail");  // LCOV_EXCL_STOP
                         }
                         try {
                             func_(usr_ret, response_class);
                         } catch (...) {
-                            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION,
+                            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION,
                                         "catch exception from user callback");
                         }
                         delete response_class;
                         m_proxyTransport->Client_Stat_Record.rep_success_num++;
                         if (code == 4) {
                             seqnum = 0;
-                            timer_->cancel();  // 取消定时器
-                            RpcLogInfo(RPC_PROXY, "Async Task " << id_ << " executed immediately.");
+                            cancel();  // 取消定时器
+                            RpcLogDebug(RPC_CLIENT, "Async Task " << id_ << " executed immediately.");
                             return;
                         } else {
-                            timer_->cancel();  // 取消定时器
-                            run();             // 重新启动定时器
-                            RpcLogInfo(RPC_PROXY, "Async Task " << id_ << " executed immediately.");
+                            timer_->expires_after(timeout_);
+                            RpcLogDebug(RPC_CLIENT, "Async Task " << id_ << " executed immediately.");
                             return;
                         }
                     } else {
                         m_proxyTransport->Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::MESSAGE_ERROR,
-                                    "ERROR: Bad reply, reply to other operation"
-                                        << " err name is: " << interface_name_r << operation_name_r
-                                        << " real name is: " << interface_name << operation_name);
+                        RpcLogWarning(RPC_CLIENT, "ERROR: Bad reply, reply to other operation"
+                                                      << " err name is: " << interface_name_r << operation_name_r
+                                                      << " real name is: " << interface_name << operation_name);
                         usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;
                         try {
                             func_(usr_ret, nullptr);  // LCOV_EXCL_STOP
                         } catch (...) {
-                            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION,
+                            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION,
                                         "catch exception from user callback");
                         }
                     }
@@ -382,9 +389,9 @@ void RpcAsyncTaskUnified::execute(int32_t rpcErrno) {
                     try {
                         dcdr.deserialize(err_return);
                         dcdr.deserialize(errormsg);
-                        RpcLogInfo(RPC_PROXY, "server return : " << err_return << " err: " << errormsg.data());
+                        RpcLogInfo(RPC_CLIENT, "server return : " << err_return << " err: " << errormsg.data());
                     } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                        RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                                     "async send handle code -1 caught exception: " << ex.what());
                         err_return = vbs::rpc::ReturnMessage::DESERIALIZE_FAILED;  // LCOV_EXCL_STOP
                     }
@@ -392,24 +399,23 @@ void RpcAsyncTaskUnified::execute(int32_t rpcErrno) {
                     try {
                         func_(usr_ret, nullptr);
                     } catch (...) {
-                        RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                        RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
                     }
                     seqnum = 0;
-                    timer_->cancel();  // 取消定时器
+                    cancel();  // 取消定时器
                     return;
                 } else {
                     m_proxyTransport->Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                    RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::MESSAGE_ERROR,
-                                "ERROR: CDR message is not a reply or error message");
+                    RpcLogWarning(RPC_CLIENT, "ERROR: CDR message is not a reply or error message");
                     usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;
                     try {
                         func_(usr_ret, nullptr);
                     } catch (...) {
-                        RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                        RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
                     }
                     seqnum = 0;
-                    timer_->cancel();  // 取消定时器
-                    return;            // LCOV_EXCL_STOP
+                    cancel();  // 取消定时器
+                    return;    // LCOV_EXCL_STOP
                 }
             }
         } else {
@@ -417,7 +423,7 @@ void RpcAsyncTaskUnified::execute(int32_t rpcErrno) {
             try {
                 func_(usr_ret, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         }
     } else if ((!executed_) && (m_proxyTransport->close_flag == true)) {
@@ -427,36 +433,36 @@ void RpcAsyncTaskUnified::execute(int32_t rpcErrno) {
         try {
             func_(vbs::rpc::ReturnMessage::CONNECTION_CLOSE, nullptr);
         } catch (...) {
-            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
         }
-        timer_->cancel();  // 取消定时器
-        return;            // LCOV_EXCL_STOP
+        cancel();  // 取消定时器
+        return;    // LCOV_EXCL_STOP
     }
 }
 
 void RpcAsyncTaskRtps::execute(int32_t rpcErrno) {
     if (rpcErrno == vbs::rpc::ReturnMessage::TIMEOUT) {
         func_(rpcErrno, nullptr);
-        timer_->cancel();
+        cancel();
         return;
     }
 
     int32_t usr_ret = 0;
     if (executed_) {
         seqnum = 0;
-        if (m_proxyTransport->heartbeat_flag > CLIENT_HEARTBEAT_COUNT) {
-            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::SERVER_NOT_RESPONDING, "remote server is not responding");
+        if (m_proxyTransport->heartbeat_flag > m_proxyTransport->m_proxyMB->m_heartbeat_threshold_count) {
+            RpcLogWarning(RPC_CLIENT, "remote server is not responding");
             try {
                 func_(vbs::rpc::ReturnMessage::SERVER_NOT_RESPONDING, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         } else {
-            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT, "remote func timeout");
+            RpcLogWarning(RPC_CLIENT, "remote func timeout");
             try {
                 func_(vbs::rpc::ReturnMessage::TIMEOUT, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         }
     } else if ((!executed_) && (m_proxyTransport->close_flag == false)) {
@@ -476,7 +482,7 @@ void RpcAsyncTaskRtps::execute(int32_t rpcErrno) {
                         dcdr.deserialize(interface_name_r);
                         dcdr.deserialize(operation_name_r);
                     } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION,
+                        RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION,
                                     "async send handle get interface&operation name caught exception: " << ex.what());
                     }  // LCOV_EXCL_STOP
                     // find dcdr class
@@ -496,45 +502,42 @@ void RpcAsyncTaskRtps::execute(int32_t rpcErrno) {
                             usr_ret = server_func_ret;
 
                             if (msg_tail != RPCTAIL_MAGICNUM) {
-                                RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                            "remote msg tail err tail is: "
-                                                << std::to_string(msg_tail)  // LCOV_EXCL_START
-                                                << " local msg tail is"
-                                                << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_STOP
+                                RpcLogWarning(RPC_CLIENT, "remote msg tail err tail is: "
+                                                              << std::to_string(msg_tail)  // LCOV_EXCL_START
+                                                              << " local msg tail is"
+                                                              << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_STOP
                             }
                         } catch (...) {  // LCOV_EXCL_START
-                            RpcLogInfo(RPC_PROXY, "remote rpc server dose not support msg tail");
+                            RpcLogInfo(RPC_CLIENT, "remote rpc server dose not support msg tail");
                         }  // LCOV_EXCL_STOP
                         try {
                             func_(usr_ret, response_class);
                         } catch (...) {
-                            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION,
+                            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION,
                                         "catch exception from user callback");
                         }
                         delete response_class;
                         m_proxyTransport->Client_Stat_Record.rep_success_num++;
                         if (code == 4) {
                             seqnum = 0;
-                            timer_->cancel();  // 取消定时器
-                            RpcLogInfo(RPC_PROXY, "Async Task " << id_ << " executed immediately.");
+                            cancel();  // 取消定时器
+                            RpcLogDebug(RPC_CLIENT, "Async Task " << id_ << " executed immediately.");
                             return;
                         } else {
-                            timer_->cancel();  // 取消定时器
-                            run();             // 重新启动定时器
-                            RpcLogInfo(RPC_PROXY, "Async Task " << id_ << " executed immediately.");
+                            timer_->expires_after(timeout_);
+                            RpcLogDebug(RPC_CLIENT, "Async Task " << id_ << " executed immediately.");
                             return;
                         }
                     } else {
                         m_proxyTransport->Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::MESSAGE_ERROR,
-                                    "ERROR: Bad reply, reply to other operation"
-                                        << " err name is: " << interface_name_r << operation_name_r
-                                        << " real name is: " << interface_name << operation_name);
+                        RpcLogWarning(RPC_CLIENT, "ERROR: Bad reply, reply to other operation"
+                                                      << " err name is: " << interface_name_r << operation_name_r
+                                                      << " real name is: " << interface_name << operation_name);
                         usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;
                         try {
                             func_(usr_ret, nullptr);
                         } catch (...) {
-                            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION,
+                            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION,
                                         "catch exception from user callback");
                         }
                     }  // LCOV_EXCL_STOP
@@ -545,9 +548,9 @@ void RpcAsyncTaskRtps::execute(int32_t rpcErrno) {
                     try {
                         dcdr.deserialize(err_return);
                         dcdr.deserialize(errormsg);
-                        RpcLogInfo(RPC_PROXY, "server return : " << err_return << " err: " << errormsg.data());
+                        RpcLogInfo(RPC_CLIENT, "server return : " << err_return << " err: " << errormsg.data());
                     } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                        RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                        RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                                     "async send handle code -1 caught exception: " << ex.what());
                         err_return = vbs::rpc::ReturnMessage::DESERIALIZE_FAILED;
                     }  // LCOV_EXCL_STOP
@@ -555,32 +558,31 @@ void RpcAsyncTaskRtps::execute(int32_t rpcErrno) {
                     try {
                         func_(usr_ret, nullptr);
                     } catch (...) {
-                        RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                        RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
                     }
                     seqnum = 0;
-                    timer_->cancel();  // 取消定时器
-                    return;            // LCOV_EXCL_STOP
+                    cancel();  // 取消定时器
+                    return;    // LCOV_EXCL_STOP
                 } else {
                     m_proxyTransport->Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                    RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::MESSAGE_ERROR,
-                                "ERROR: CDR message is not a reply or error message");
+                    RpcLogWarning(RPC_CLIENT, "ERROR: CDR message is not a reply or error message");
                     usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;
                     try {
                         func_(usr_ret, nullptr);
                     } catch (...) {
-                        RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                        RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
                     }
                     seqnum = 0;
-                    timer_->cancel();  // 取消定时器
-                    return;            // LCOV_EXCL_STOP
-                }                      // LCOV_EXCL_STOP
+                    cancel();  // 取消定时器
+                    return;    // LCOV_EXCL_STOP
+                }              // LCOV_EXCL_STOP
             }
         } else {
             usr_ret = vbs::rpc::ReturnMessage::CONNECTION_CLOSE;  // LCOV_EXCL_START
             try {
                 func_(usr_ret, nullptr);
             } catch (...) {
-                RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+                RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
             }
         }
     } else if ((!executed_) && (m_proxyTransport->close_flag == true)) {
@@ -590,9 +592,9 @@ void RpcAsyncTaskRtps::execute(int32_t rpcErrno) {
         try {
             func_(vbs::rpc::ReturnMessage::CONNECTION_CLOSE, nullptr);
         } catch (...) {
-            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
+            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception from user callback");
         }
-        timer_->cancel();  // 取消定时器
+        cancel();  // 取消定时器
         return;
     }  // LCOV_EXCL_STOP
 }
@@ -621,7 +623,7 @@ bool RpcAsyncTaskQueue::addTask(std::string& in_interface_name, std::string& in_
                                 ProxyTransport* in_proxy_transport) {
     std::lock_guard<std::mutex> lock(queue_mutex_);
     if (stop_requested_) {
-        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::NOT_ENABLED, "Async task not added, task queue is stopped");
+        RpcLogWarning(RPC_CLIENT, "Async task not added, task queue is stopped");
         return false;  // 返回false表示添加失败
     }
     int32_t task_id = seqnum;
@@ -630,8 +632,9 @@ bool RpcAsyncTaskQueue::addTask(std::string& in_interface_name, std::string& in_
     task_map_[task_id] = task;  // 添加到映射表
     std::lock_guard<std::mutex> lock_task(task->mutex_);
     // 确保在io_context的线程中启动任务
-    asio::post(*io_context_, [task]() { task->run(); });
-    RpcLogInfo(RPC_PROXY, "Added task with ID: " << task_id);
+    task->run();
+    // asio::post(*io_context_, [task]() { task->run(); });
+    RpcLogDebug(RPC_CLIENT, "Added task with ID: " << task_id);
     return true;
 }
 
@@ -640,7 +643,7 @@ bool RpcAsyncTaskQueue::addTaskUnified(std::string& in_interface_name, std::stri
                                        ProxyTransport* in_proxy_transport) {
     std::lock_guard<std::mutex> lock(queue_mutex_);
     if (stop_requested_) {
-        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::NOT_ENABLED, "Async task not added, task queue is stopped");
+        RpcLogWarning(RPC_CLIENT, "Async task not added, task queue is stopped");
         return false;  // 返回false表示添加失败
     }
     int32_t task_id = seqnum;
@@ -649,8 +652,9 @@ bool RpcAsyncTaskQueue::addTaskUnified(std::string& in_interface_name, std::stri
     task_map_[task_id] = task;  // 添加到映射表
     std::lock_guard<std::mutex> lock_task(task->mutex_);
     // 确保在io_context的线程中启动任务
-    asio::post(*io_context_, [task]() { task->run(); });
-    RpcLogInfo(RPC_PROXY, "Added task with ID: " << task_id);
+    task->run();
+    // asio::post(*io_context_, [task]() { task->run(); });
+    RpcLogDebug(RPC_CLIENT, "Added task with ID: " << task_id);
     return true;
 }
 
@@ -659,7 +663,7 @@ bool RpcAsyncTaskQueue::addTaskRtps(std::string& in_interface_name, std::string&
                                     ProxyTransport* in_proxy_transport) {
     std::lock_guard<std::mutex> lock(queue_mutex_);
     if (stop_requested_) {
-        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::NOT_ENABLED, "Async task not added, task queue is stopped");
+        RpcLogWarning(RPC_CLIENT, "Async task not added, task queue is stopped");
         return false;  // 返回false表示添加失败
     }
     int32_t task_id = seqnum;
@@ -668,8 +672,9 @@ bool RpcAsyncTaskQueue::addTaskRtps(std::string& in_interface_name, std::string&
     task_map_[task_id] = task;  // 添加到映射表
     std::lock_guard<std::mutex> lock_task(task->mutex_);
     // 确保在io_context的线程中启动任务
-    asio::post(*io_context_, [task]() { task->run(); });
-    RpcLogInfo(RPC_PROXY, "Added task with ID: " << task_id);
+    task->run();
+    // asio::post(*io_context_, [task]() { task->run(); });
+    RpcLogDebug(RPC_CLIENT, "Added task with ID: " << task_id);
     return true;
 }
 
@@ -680,38 +685,44 @@ bool RpcAsyncTaskQueue::executeTaskImmediately(size_t taskId, int32_t rpcErrno) 
     // 通过map直接查找任务
     auto it = task_map_.find(taskId);
     if (it == task_map_.end()) {
-        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::ALREADY_DELETED, "Async task not found");
+        RpcLogWarning(RPC_CLIENT, "Async task not found");
         return false;
     }
 
     auto task = it->second;
-    std::lock_guard<std::mutex> lock_task(task->mutex_);
-    if (!task->isExecuted()) {
-        task->execute(rpcErrno);
-        RpcLogInfo(RPC_PROXY, "execute async task with ID: " << taskId);
-        if (task->isExecuted()) {
-            // 任务执行完成后，从map中移除
+    {
+        std::lock_guard<std::mutex> lock_task(task->mutex_);
+        if (!task->isExecuted()) {
+            task->execute(rpcErrno);
+            RpcLogDebug(RPC_CLIENT, "client execute async task with ID: " << taskId);
+        } else {
+            RpcLogInfo(RPC_CLIENT, "client ignore async task with ID: " << taskId << ", which is already timout");
             task_map_.erase(it);
+            return false;
         }
-        return true;
-    } else {
-        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT, "Async task already timeout");
+    }
+    if (task->isExecuted()) {
+        // 任务执行完成后，从map中移除
         task_map_.erase(it);
-        return false;
+        return true;
     }
 
-    return false;
+    return true;
 }
 
 void RpcAsyncTaskQueue::run() {
     // 创建新线程运行io_context
     io_thread_ = std::make_unique<std::thread>([this]() {
+#if defined(__unix__)
+        std::string thread_name = "RPCCAsyncTask";
+        (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+#endif  // defined(__unix__)
         try {
-            RpcLogInfo(RPC_PROXY, "Starting io_context in dedicated thread");
+            RpcLogDebug(RPC_CLIENT, "Starting io_context in dedicated thread");
             // 设置io_context的工作线程
             io_context_->run();
         } catch (const std::exception& e) {
-            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "io_context run error: " + std::string(e.what()));
+            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "io_context run error: " + std::string(e.what()));
         }
     });
 }
@@ -749,7 +760,10 @@ ProxyTransport::ProxyTransport()
       m_proxyMB(NULL),
       m_strategy(NULL),
       rpc_message(nullptr),
-      rpc_message_size(0) {
+      rpc_message_size(0),
+      m_lastReconnectTime(std::chrono::steady_clock::now()),
+      m_currentBackoffInterval(INITIAL_INTERVAL),
+      m_reconnectCount(0) {
     m_taskqueue = new RpcAsyncTaskQueue(this);
 }
 
@@ -764,6 +778,74 @@ ProxyTransport::~ProxyTransport() {
 void ProxyTransport::run_task_queue() {
 
     m_taskqueue->run();
+}
+
+/*
+* @brief 计算退避间隔时间
+* @return 当前应该等待的毫秒数
+* @note 退避算法
+* @note 如果距离上次重连时间小于500ms，保持10ms间隔
+* @note 如果距离上次重连时间大于500ms，使用指数退避算法，但限制最大值为3秒
+* @note 其中cycles从1开始计算（因为前500ms保持10ms不变）
+* @note 公式：interval = min(10 * 2^(cycles-1), 3000)
+* @note 其中cycles从1开始计算（因为前500ms保持10ms不变）
+* @note 0-500ms: 稳定阶段，所有重连间隔都是10ms
+* @note 500-1000ms: 过渡阶段，仍保持10ms间隔
+* @note 1000ms: 开始指数退避，间隔变为20ms
+* @note 4000ms: 间隔达到1280ms
+* @note 5000ms: 间隔达到2560ms
+* @note 5000ms+: 间隔被限制在3000ms（最大值）
+*/
+std::chrono::milliseconds ProxyTransport::calculateBackoffInterval() {
+    auto now = std::chrono::steady_clock::now();
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastReconnectTime);
+
+    // 如果距离重连开始时间小于500ms，保持10ms间隔
+    if (elapsed < STEADY_PHASE_DURATION) {
+        return INITIAL_INTERVAL;
+    }
+
+    // 计算已经过了多少个500ms周期
+    auto cycles = elapsed.count() / STEADY_PHASE_DURATION.count();
+
+    // 使用指数退避算法，但限制最大值为3秒
+    // 公式：interval = min(10 * 2^(cycles-1), 3000)
+    // 其中cycles从1开始计算（因为前500ms保持10ms不变）
+    if (cycles <= 1) {
+        return INITIAL_INTERVAL;
+    }
+
+    // 计算指数退避间隔（使用pow并添加溢出保护）
+    int64_t backoff_ms = 0;
+    {
+        int64_t exponent = static_cast<int64_t>(cycles) - 1;
+        if (exponent <= 0) {
+            backoff_ms = INITIAL_INTERVAL.count();
+        } else {
+            double computed =
+                static_cast<double>(INITIAL_INTERVAL.count()) * std::pow(2.0, static_cast<double>(exponent));
+            if (computed >= static_cast<double>(std::numeric_limits<int64_t>::max())) {
+                backoff_ms = std::numeric_limits<int64_t>::max();
+            } else if (computed <= 0.0) {
+                backoff_ms = INITIAL_INTERVAL.count();
+            } else {
+                backoff_ms = static_cast<int64_t>(computed);
+            }
+        }
+    }
+
+    // 限制最大间隔为3秒
+    if (backoff_ms > MAX_INTERVAL.count()) {
+        backoff_ms = MAX_INTERVAL.count();
+    }
+
+    return std::chrono::milliseconds(backoff_ms);
+}
+
+void ProxyTransport::resetBackoffState() {
+    m_lastReconnectTime = std::chrono::steady_clock::now();
+    m_currentBackoffInterval = INITIAL_INTERVAL;
+    m_reconnectCount = 0;
 }
 
 }  // namespace transport

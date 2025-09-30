@@ -233,8 +233,6 @@ void ServerMB::service_entry(char* header_buffer, uint32_t conn_id, uint32_t req
     RpcHeader header;
     RequestMode req_mode;
 
-    RpcLogInfo(RPC_SERVER, "conn_id: " << conn_id << " request_cnt: " << req_id);
-
     vbsutil::ecdr::FastBuffer header_cdrBuffer(header_buffer, MSG_HEADER_SIZE);
     vbsutil::ecdr::Cdr header_dcdr(header_cdrBuffer);
 
@@ -244,6 +242,9 @@ void ServerMB::service_entry(char* header_buffer, uint32_t conn_id, uint32_t req
         RpcLogError(RPC_SERVER, ReturnMessage::DESERIALIZE_FAILED, "deserialize header fail: " << ex.what());
     }  // LCOV_EXCL_STOP
 
+    RpcLogInfo(RPC_SERVER, "server recv request, session id: " << session_id << ", msg_type: " << header.msg_type
+                                                               << ", conn_id: " << conn_id << ", req_id: " << req_id);
+
     body_buffer = new char[header.body_len];
 
     dataToRead = static_cast<size_t>(header.body_len);
@@ -251,7 +252,7 @@ void ServerMB::service_entry(char* header_buffer, uint32_t conn_id, uint32_t req
     ret = transport_manager->sync_recv(session_id, body_buffer, dataToRead, dataToRead);
     if (ret != ReturnMessage::OK) {
         if (ret == ReturnMessage::CONNECTION_CLOSE) {
-            this->disconnection_handle(conn_id);
+            this->disconnection_handle(conn_id, session_id);
         }
         delete[] body_buffer;
         return;
@@ -276,6 +277,8 @@ void ServerMB::service_entry(char* header_buffer, uint32_t conn_id, uint32_t req
         req_mode = RequestMode::FIRE_AND_FORGET;
     } else if (header.msg_type == RPC_MSG_EVENT) {
         req_mode = RequestMode::EVENT;
+    } else if (header.msg_type == RPC_MSG_EVENT_RESET) {
+        req_mode = RequestMode::RESET;
     } else if (header.msg_type == RPC_MSG_HEARTBEAT) {
         request_handler req_handler(header.sn, session_id);
         ret = this->heartbeat_exit(req_handler);
@@ -308,7 +311,8 @@ void ServerMB::service_entry(char* buffer, uint32_t body_len, uint32_t conn_id, 
     RpcHeader header;
     RequestMode req_mode;
 
-    RpcLogInfo(RPC_SERVER, "conn_id: " << conn_id << " request_cnt: " << req_id);
+    RpcLogInfo(RPC_SERVER, "server recv request, session id: " << session_id << ", msg_type: " << header.msg_type
+                                                               << ", conn_id: " << conn_id << ", req_id: " << req_id);
 
     vbsutil::ecdr::FastBuffer cdrBuffer(buffer, body_len);
     vbsutil::ecdr::Cdr dcdr(cdrBuffer);
@@ -335,6 +339,8 @@ void ServerMB::service_entry(char* buffer, uint32_t body_len, uint32_t conn_id, 
         req_mode = RequestMode::FIRE_AND_FORGET;
     } else if (header.msg_type == RPC_MSG_EVENT) {
         req_mode = RequestMode::EVENT;
+    } else if (header.msg_type == RPC_MSG_EVENT_RESET) {
+        req_mode = RequestMode::RESET;
     } else if (header.msg_type == RPC_MSG_HEARTBEAT) {
         request_handler req_handler(header.sn, session_id);
         ret = this->heartbeat_exit(req_handler);
@@ -374,7 +380,7 @@ void ServerMB::request_handle(vbsutil::ecdr::Cdr& dcdr, uint32_t conn_id, reques
 
     if (this->srv_table.count(interface_name) == 0 || this->srv_table[interface_name]->freezed == 1) {
         this->MB_mutex.unlock();
-        RpcLogError(RPC_SERVER, ReturnMessage::INTERFACE_NOT_FOUND, "server does not exist:" << interface_name);
+        RpcLogWarning(RPC_SERVER, "server does not exist:" << interface_name);
         this->error_handle(req_handler, ReturnMessage::INTERFACE_NOT_FOUND, std::move(interface_name),
                            std::move(operation_name));
         return;
@@ -416,7 +422,7 @@ int32_t ServerMB::service_exit(vbsutil::ecdr::Cdr& scdr, request_handler& req_ha
 
     if (req_handler.req_mode == RequestMode::ASYNC) {
         msg_type = (end_flag == 1) ? RPC_MSG_STREAM_STOP : RPC_MSG_STREAM_RES;
-    } else if (req_handler.req_mode == RequestMode::EVENT) {
+    } else if (req_handler.req_mode == RequestMode::EVENT || req_handler.req_mode == RequestMode::RESET) {
         msg_type = RPC_MSG_EVENT_ACK;
     } else {
         msg_type = RPC_MSG_NORM_RES;
@@ -438,6 +444,9 @@ int32_t ServerMB::service_exit(vbsutil::ecdr::Cdr& scdr, request_handler& req_ha
         RpcLogError(RPC_SERVER, ReturnMessage::SERIALIZE_FAILED, "service serialize header fail: " << ex.what());
         return ReturnMessage::SERIALIZE_FAILED;
     }  // LCOV_EXCL_STOP
+
+    RpcLogInfo(RPC_SERVER, "server send response, session id: " << req_handler.session_id << ", msg_type: " << msg_type
+                                                                << ", req_id: " << req_handler.req_id);
 
     ret = transport_manager->sync_send(req_handler.session_id, scdr.getBufferPointer(), msg_len);
     if (ret != ReturnMessage::OK) {
@@ -472,6 +481,8 @@ int32_t ServerMB::event_exit(vbsutil::ecdr::Cdr& scdr, request_handler& req_hand
         RpcLogError(RPC_SERVER, ReturnMessage::SERIALIZE_FAILED, "event serialize header fail: " << ex.what());
         return ReturnMessage::SERIALIZE_FAILED;
     }  // LCOV_EXCL_STOP
+
+    RpcLogInfo(RPC_SERVER, "server send event, session id: " << req_handler.session_id);
 
     ret = transport_manager->async_send(req_handler.session_id, scdr.getBufferPointer(), msg_len);
     if (ret != ReturnMessage::OK) {
@@ -513,6 +524,8 @@ int32_t ServerMB::heartbeat_exit(request_handler& req_handler) {
         RpcLogError(RPC_SERVER, ReturnMessage::SERIALIZE_FAILED, "heartbeat serialize header fail: " << ex.what());
         return ReturnMessage::SERIALIZE_FAILED;
     }  // LCOV_EXCL_STOP
+
+    RpcLogInfo(RPC_SERVER, "server send heartbeat, session id: " << req_handler.session_id);
 
     ret = transport_manager->sync_send(req_handler.session_id, scdr.getBufferPointer(), msg_len);
     if (ret != ReturnMessage::OK) {
@@ -564,8 +577,9 @@ void ServerMB::error_handle(request_handler& req_handler, int32_t rpc_errno, std
     this->service_exit(scdr, req_handler, 0, 1, 1);
 }
 
-void ServerMB::disconnection_handle(uint32_t conn_id) {
-    RpcLogInfo(RPC_SERVER, "conncetion close :" << conn_id);
+void ServerMB::disconnection_handle(uint32_t conn_id, const std::string& session_id) {
+    RpcLogInfo(RPC_SERVER,
+               "server manage block handle disconnection, session_id: " << session_id << ", conn_id: " << conn_id);
 
     MB_mutex.lock();
     for (const auto& srv_ins : this->srv_table) {

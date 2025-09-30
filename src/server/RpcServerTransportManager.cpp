@@ -41,7 +41,13 @@ class RpcServerThreadPool {
     void run() {
         for (uint32_t i = 0; i < pool_size_; i++) {
             work_.emplace_back(asio::make_work_guard(io_contexts_[i]));
-            threads_.emplace_back([this, i]() { io_contexts_[i].run(); });
+            threads_.emplace_back([this, i]() {
+#if defined(__unix__)
+                std::string thread_name = "RPCSworker" + std::to_string(i);
+                (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+#endif  // defined(__unix__)
+                io_contexts_[i].run();
+            });
         }
     }
 
@@ -60,9 +66,9 @@ class RpcServerThreadPool {
         asio::post(io_context, std::bind(task, length, conn_id, req_id, session_id));
     }
 
-    void post(uint32_t conn_id, std::function<void(uint32_t)> task) {
+    void post(uint32_t conn_id, std::string session_id, std::function<void(uint32_t, std::string)> task) {
         auto& io_context = io_contexts_[conn_id % pool_size_];
-        asio::post(io_context, std::bind(task, conn_id));
+        asio::post(io_context, std::bind(task, conn_id, session_id));
     }
 
  private:
@@ -210,13 +216,13 @@ void RpcServerTransportManager::on_connection_created(const std::string& session
         return;
     }
 
-    RpcLogInfo(RPC_SERVER, "new session id " << session_id);
-
     m_conn_cnt = (m_conn_cnt > UINT32_MAX - 1) ? 1 : m_conn_cnt + 1;
 
     struct SessionInfo info(session, m_conn_cnt, 0);
 
     m_session_map[session_id] = info;
+
+    RpcLogInfo(RPC_SERVER, "server create connection, session id: " << session_id << ", conn_id: " << m_conn_cnt);
 }
 
 void RpcServerTransportManager::on_message_received(const std::string& session_id, const unsigned char* data,
@@ -265,11 +271,11 @@ void RpcServerTransportManager::on_connection_destroyed(const std::string& sessi
 
     lock.unlock();
 
-    auto worker = [this](uint32_t conn_id) {
-        m_MB->disconnection_handle(conn_id);
+    auto worker = [this](uint32_t conn_id, std::string session_id) {
+        m_MB->disconnection_handle(conn_id, session_id);
     };
 
-    m_pool->post(curr_conn_id, worker);
+    m_pool->post(curr_conn_id, session_id, worker);
 }
 
 void RpcServerTransportManager::on_message_received(const std::string& session_id, char* header_buffer) {
@@ -309,7 +315,7 @@ void RpcServerTransportManager::on_connection_destroyed(const std::string& sessi
 
     lock.unlock();
 
-    m_MB->disconnection_handle(curr_conn_id);
+    m_MB->disconnection_handle(curr_conn_id, session_id);
 }
 
 int32_t RpcServerTransportManager::create_threadpool(uint32_t threadpool_size) {
@@ -358,7 +364,7 @@ int32_t RpcServerTransportManager::set_TCPTransport(const std::string& ip_addres
         return ret;
     }  // LCOV_EXCL_STOP
 
-    RpcLogInfo(RPC_SERVER, "set tcp transport success: " << ip_address);
+    RpcLogInfo(RPC_SERVER, "server manage block set tcp transport success: " << ip_address);
 
     return ReturnMessage::OK;
 }
@@ -391,7 +397,7 @@ int32_t RpcServerTransportManager::set_LocalTransport(const std::string& path, u
         return ret;
     }  // LCOV_EXCL_STOP
 
-    RpcLogInfo(RPC_SERVER, "set local transport success: " << path);
+    RpcLogInfo(RPC_SERVER, "server manage block set local transport success: " << path);
 
     return ReturnMessage::OK;
 }
@@ -424,7 +430,7 @@ int32_t RpcServerTransportManager::set_UTCPTransport(const std::string& ip_addre
         return ret;
     }  // LCOV_EXCL_STOP
 
-    RpcLogInfo(RPC_SERVER, "set tcp transport success: " << ip_address);
+    RpcLogInfo(RPC_SERVER, "server manage block set tcp transport success: " << ip_address);
 
     return ReturnMessage::OK;
 }
@@ -458,7 +464,7 @@ int32_t RpcServerTransportManager::set_UDSTransport(const std::string& path) {
         return ret;
     }  // LCOV_EXCL_STOP
 
-    RpcLogInfo(RPC_SERVER, "set uds transport success: " << path);
+    RpcLogInfo(RPC_SERVER, "server manage block set uds transport success: " << path);
 
     return ReturnMessage::OK;
 #else
@@ -494,7 +500,7 @@ int32_t RpcServerTransportManager::set_RTPSTransport(const std::string& name) {
         return ret;
     }  // LCOV_EXCL_STOP
 
-    RpcLogInfo(RPC_SERVER, "set rtps transport success: " << name);
+    RpcLogInfo(RPC_SERVER, "server manage block set rtps transport success: " << name);
 
     return ReturnMessage::OK;
 }

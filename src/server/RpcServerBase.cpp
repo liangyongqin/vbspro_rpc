@@ -41,7 +41,7 @@ RpcServerBase::RpcServerBase(ServerMB* MB, std::string interface_name, init_call
         throw std::exception();
     }
 
-    RpcLogInfo(RPC_SERVER, "Server is running with interface : " << interface_name);
+    RpcLogInfo(RPC_SERVER, "server is running with interface: " << interface_name);
 }
 
 RpcServerBase::~RpcServerBase() {
@@ -80,8 +80,7 @@ int32_t RpcServerBase::handle(vbsutil::ecdr::Cdr& body_dcdr, uint32_t conn_id, r
 
     if (this->op_table.count(operation_name) == 0 || this->op_table[operation_name]->freezed == 1) {
         this->srv_mutex.unlock();
-        RpcLogError(RPC_SERVER, ReturnMessage::OPERATION_NOT_FOUND,
-                    "operation does not exist : " << this->interface_name << " " << operation_name);
+        RpcLogWarning(RPC_SERVER, "operation does not exist : " << this->interface_name << " " << operation_name);
         return ReturnMessage::OPERATION_NOT_FOUND;
     }
 
@@ -103,7 +102,7 @@ int32_t RpcServerBase::handle(vbsutil::ecdr::Cdr& body_dcdr, uint32_t conn_id, r
 
     if (conn_set.count(conn_id) == 0) {  // only call insert is enough, count is used to enable log
         conn_set.insert(conn_id);
-        RpcLogInfo(RPC_SERVER, "server insert new connection id : " << conn_id << " " << this->interface_name);
+        RpcLogDebug(RPC_SERVER, "server insert new connection id : " << conn_id << " " << this->interface_name);
     }
 
     this->srv_mutex.unlock();
@@ -112,8 +111,8 @@ int32_t RpcServerBase::handle(vbsutil::ecdr::Cdr& body_dcdr, uint32_t conn_id, r
 
     if (idl_info->service_func == nullptr && idl_info->service_func_ret == nullptr && idl_info->service_cb == nullptr &&
         idl_info->service_cb_ret == nullptr) {
-        RpcLogError(RPC_SERVER, ReturnMessage::OPERATION_NOT_FOUND,
-                    "operation callback has not been registered : " << this->interface_name << " " << operation_name);
+        RpcLogWarning(RPC_SERVER,
+                      "operation callback has not been registered : " << this->interface_name << " " << operation_name);
         return ReturnMessage::OPERATION_NOT_FOUND;
     }
 
@@ -123,14 +122,20 @@ int32_t RpcServerBase::handle(vbsutil::ecdr::Cdr& body_dcdr, uint32_t conn_id, r
     if (req_mode == RequestMode::ASYNC) {
         op_handler->conn_map[conn_id].emplace_back(req_handler);
     } else if (req_mode == RequestMode::EVENT) {
-        ret = this->handle_event_register(op_handler, req_handler);
+        ret = this->reply(conn_id, op_handler, req_handler, nullptr, 1, 0);
         if (ret != ReturnMessage::OK) {
-            RpcLogError(RPC_SERVER, ret,
-                        "handle event register fail : " << this->interface_name << " " << operation_name);
             op_handler->op_lock.unlock();
             return ret;
         }
+        this->handle_event_register(op_handler, req_handler);
         op_handler->event_map[conn_id] = std::move(req_handler);
+    } else if (req_mode == RequestMode::RESET) {
+        this->reply(conn_id, op_handler, req_handler, nullptr, 1, 0);
+        if (ret != ReturnMessage::OK) {
+            op_handler->op_lock.unlock();
+            return ret;
+        }
+        op_handler->event_map.erase(conn_id);
     } else {
         // SYNC or FIRE_AND_FORGET
         if (op_handler->conn_map.count(conn_id) == 0) {
@@ -299,26 +304,6 @@ int32_t RpcServerBase::publish_event(uint32_t conn_id, operation_handler* op_han
 int32_t RpcServerBase::handle_event_register(operation_handler* op_handler, request_handler& req_handler) {
     int32_t ret = 0;
 
-    vbsutil::ecdr::FastBuffer cdrBuffer;
-    vbsutil::ecdr::Cdr scdr(cdrBuffer);
-
-    scdr.jump(MSG_HEADER_SIZE);
-
-    try {
-        scdr.serialize(this->interface_name);
-        scdr.serialize(op_handler->operation_name);
-    } catch (const std::exception& ex) {  // LCOV_EXCL_START
-        RpcLogError(RPC_SERVER, ReturnMessage::SERIALIZE_FAILED,
-                    "event serialize names fail: " << ex.what() << " : " << this->interface_name);
-        return ReturnMessage::SERIALIZE_FAILED;
-    }  // LCOV_EXCL_STOP
-
-    ret = this->MB->service_exit(scdr, req_handler, 0, 1, 0);
-    if (ret != ReturnMessage::OK) {
-        RpcLogInfo(RPC_SERVER, "send event ack fail: " << op_handler->operation_name);
-        return ret;
-    }
-
     //when this interface is called, it is already in critical section of op_mutex
     for (struct history_handler& his_handler : op_handler->history_list.event_list) {
         vbsutil::ecdr::Cdr history_cdr(his_handler.fastbuf);
@@ -349,7 +334,7 @@ void RpcServerBase::close_connection(uint32_t conn_id, bool gracefully_close) {
 
     if (conn_set.count(conn_id) == 0) {
         this->srv_mutex.unlock();
-        RpcLogInfo(RPC_SERVER, "this connection is not opened: " << conn_id << " " << this->interface_name);
+        RpcLogDebug(RPC_SERVER, "this connection is not opened: " << conn_id << " " << this->interface_name);
         return;
     }
 
@@ -370,7 +355,7 @@ void RpcServerBase::close_connection(uint32_t conn_id, bool gracefully_close) {
 
     conn_set.erase(conn_id);
 
-    RpcLogInfo(RPC_SERVER, "server erase connection id : " << conn_id << " " << this->interface_name);
+    RpcLogDebug(RPC_SERVER, "server erase connection id : " << conn_id << " " << this->interface_name);
 
     if (conn_set.size() == 0 && this->deinit_func != nullptr) {
         try {

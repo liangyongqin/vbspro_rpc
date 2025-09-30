@@ -152,8 +152,8 @@ class UTCPProxyTransportHandler {
         }
         bool bUnRegistered = m_transportFactory->UnregisterTransport(m_transportName_, descriptor.get_type());
         if (!bUnRegistered) {
-            RpcLogError(RPC_PROXY, ReturnMessage::TRANSPORT_ERROR,
-                        " transport factory UnRegister transport faild, transport name is: " << m_transportName_);
+            RpcLogWarning(RPC_CLIENT,
+                          " transport factory UnRegister transport faild, transport name is: " << m_transportName_);
         }
     }
 
@@ -192,7 +192,7 @@ class UTCPProxyTransportHandler {
                 m_transportFactory->CleanSendResource(m_transportName_, m_serverLocator);
             }
         } catch (const std::system_error& ex) {
-            RpcLogError(RPC_PROXY, ReturnMessage::TRANSPORT_ERROR,
+            RpcLogError(RPC_CLIENT, ReturnMessage::TRANSPORT_ERROR,
                         "deleteTransportResources catch exception: " << ex.what());
         }
     }
@@ -210,8 +210,7 @@ class UTCPProxyTransportHandler {
             /* 创建factory */
             m_transportFactory = ::vbs::transport::TransportFactory::get_instance();
             if (m_transportFactory == nullptr) {
-                RpcLogError(RPC_PROXY, ReturnMessage::TRANSPORT_ERROR,
-                            "The transport Factory instance is not correctly initialized");
+                RpcLogWarning(RPC_CLIENT, "The transport Factory instance is not correctly initialized");
                 return false;
             }
 
@@ -238,21 +237,19 @@ class UTCPProxyTransportHandler {
             /* 注册transport name关系 */
             bRegistered = m_transportFactory->RegisterTransport(m_transportName_, &descriptor);
             if (!bRegistered) {
-                RpcLogError(RPC_PROXY, ReturnMessage::TRANSPORT_ERROR,
-                            "The transport Factory Register transport faild transport_name_is: " << m_transportName_);
+                RpcLogWarning(RPC_CLIENT,
+                              "The transport Factory Register transport faild transport_name_is: " << m_transportName_);
                 return false;
             }
             //client 创建发包资源配置server的locator
             if (!createSenderResources(m_serverLocator, m_localLocator)) {
-                RpcLogError(RPC_PROXY, ReturnMessage::TRANSPORT_ERROR,
-                            "create sender resources faild transport_name_is: " << m_transportName_);
+                RpcLogWarning(RPC_CLIENT, "create sender resources faild transport_name_is: " << m_transportName_);
                 in_transport->connect_fail();
                 return true;
             } else {
                 /* 创建sender成功连接后，才可创建接收资源配置本机地址，port为0 */
                 if (!createReceiverResources(m_localLocator)) {
-                    RpcLogError(RPC_PROXY, ReturnMessage::TRANSPORT_ERROR,
-                                "create sender resources faild transport_name_is: " << m_transportName_);
+                    RpcLogWarning(RPC_CLIENT, "create sender resources faild transport_name_is: " << m_transportName_);
                     m_transportFactory->CleanSendResource(m_transportName_, m_serverLocator);
                     in_transport->connect_fail();
                     return false;
@@ -260,7 +257,7 @@ class UTCPProxyTransportHandler {
             }
             in_transport->connect_success();
         } catch (const std::system_error& ex) {
-            RpcLogError(RPC_PROXY, ReturnMessage::TRANSPORT_ERROR,
+            RpcLogError(RPC_CLIENT, ReturnMessage::TRANSPORT_ERROR,
                         "UTCPProxyTransportHandler init catch exception: " << ex.what());
             return false;
         }
@@ -316,14 +313,12 @@ bool vbs::rpc::transport::UTCPProxyTransport::connect() {
             //client 创建发包资源配置server的locator
             if (!(m_handlerInfo->createSenderResources(m_handlerInfo->m_serverLocator,
                                                        m_handlerInfo->m_localLocator))) {
-                RpcLogErrorKeyT(RPC_PROXY, vbs::rpc::ReturnMessage::TRANSPORT_ERROR, "RPC_PROXY_TRANSPORT",
-                                "create sender resources faild transport_name_is: " << m_transportName_);
+                RpcLogWarning(RPC_CLIENT, "create sender resources faild transport_name_is: " << m_transportName_);
                 return false;
             } else {
                 /* 创建sender成功连接后，才可创建接收资源配置本机地址，port为0 */
                 if (!(m_handlerInfo->createReceiverResources(m_handlerInfo->m_localLocator))) {
-                    RpcLogErrorKeyT(RPC_PROXY, vbs::rpc::ReturnMessage::TRANSPORT_ERROR, "RPC_PROXY_TRANSPORT",
-                                    "create sender resources faild transport_name_is: " << m_transportName_);
+                    RpcLogWarning(RPC_CLIENT, "create sender resources faild transport_name_is: " << m_transportName_);
                     m_handlerInfo->m_transportFactory->CleanSendResource(m_transportName_,
                                                                          m_handlerInfo->m_serverLocator);
                     return false;
@@ -332,7 +327,7 @@ bool vbs::rpc::transport::UTCPProxyTransport::connect() {
                 return true;
             }
         } catch (const std::system_error& ex) {
-            RpcLogError(RPC_PROXY, ReturnMessage::TRANSPORT_ERROR, "connect function catch exception: " << ex.what());
+            RpcLogError(RPC_CLIENT, ReturnMessage::TRANSPORT_ERROR, "connect function catch exception: " << ex.what());
             return false;
         }
     } else {
@@ -348,7 +343,7 @@ bool vbs::rpc::transport::UTCPProxyTransport::send(const void* const buffer, con
         bool ret = m_handlerInfo->sender_endpoint->Message_send(charBuffer, bufferSize, m_handlerInfo->m_serverLocator);
         return ret;
     } else {
-        RpcLogError(RPC_PROXY, ReturnMessage::BAD_PARAMETER, "data is null");
+        RpcLogWarning(RPC_CLIENT, "data is null");
     }
 
     return false;
@@ -375,8 +370,23 @@ void vbs::rpc::transport::UTCPProxyTransport::shutdown() {
 }
 
 bool vbs::rpc::transport::UTCPProxyTransport::reconnect() {
+    // 重置退避状态
+    resetBackoffState();
+
     while (1) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        m_reconnectCount++;
+
+        // 计算当前应该等待的退避间隔
+        try {
+            auto backoff_interval = calculateBackoffInterval();
+            RpcLogDebug(RPC_PROXY,
+                        "Reconnect attempt " << m_reconnectCount << ", waiting " << backoff_interval.count() << "ms");
+            std::this_thread::sleep_for(backoff_interval);
+        } catch (const std::exception& e) {
+            RpcLogWarning(RPC_PROXY, "Backoff interval calculation failed: " << e.what());
+            std::this_thread::sleep_for(INITIAL_INTERVAL);
+        }
+
         socket_lock.lock();
         recv_lock.lock();
         if (delete_flag == true) {
@@ -388,6 +398,7 @@ bool vbs::rpc::transport::UTCPProxyTransport::reconnect() {
             close_flag = false;
             recv_lock.unlock();
             socket_lock.unlock();
+            RpcLogDebug(RPC_PROXY, "UTCP Reconnect successful after " << m_reconnectCount << " attempts");
             break;
         }
         recv_lock.unlock();
@@ -424,25 +435,26 @@ void vbs::rpc::transport::UTCPProxyTransport::handle_recv(const char* recv_buf, 
         vbsutil::ecdr::FastBuffer cdrBuffer(responsebuf, responseBufferUse);
         vbsutil::ecdr::Cdr dcdr(cdrBuffer);
 
-        RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
-                                       << msg_head.magic_num << "; msgcode " << msg_head.msg_type << "; seq "
-                                       << msg_head.sn << "; length " << msg_head.body_len);
+        RpcLogInfo(RPC_CLIENT, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
+                                        << msg_head.magic_num << "; msgcode " << msg_head.msg_type << "; seq "
+                                        << msg_head.sn << "; length " << msg_head.body_len);
         if (retCode == 0 && responseBufferUse >= 32) {
             try {
                 msg_head.deserialize(dcdr);
             } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                             "handle recv deserialize msg head caught exception: " << ex.what());  // LCOV_EXCL_STOP
             }
 
-            RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
-                                           << msg_head.magic_num << "; msgcode " << msg_head.msg_type << "; seq "
-                                           << msg_head.sn << "; length " << msg_head.body_len);
+            RpcLogInfo(RPC_CLIENT, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
+                                            << msg_head.magic_num << "; msgcode " << msg_head.msg_type << "; seq "
+                                            << msg_head.sn << "; length " << msg_head.body_len);
             if (msg_head.magic_num == RPCHEAD_MAGICNUM) {
                 if ((msg_head.msg_type == RPC_MSG_NORM_RES) || (msg_head.msg_type == RPC_MSG_EVENT_ACK)) {
-                    RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] handle_recv: useflag " << std::showbase << std::hex
-                                                   << static_cast<int32_t>(Sync_OverTime_Stat.useflag) << " msgseq "
-                                                   << msg_head.sn << " overtimeseq " << Sync_OverTime_Stat.seqnum);
+                    RpcLogInfo(RPC_CLIENT, "[Line:" << __LINE__ << "] handle_recv: useflag " << std::showbase
+                                                    << std::hex << static_cast<int32_t>(Sync_OverTime_Stat.useflag)
+                                                    << " msgseq " << msg_head.sn << " overtimeseq "
+                                                    << Sync_OverTime_Stat.seqnum);
                     std::unique_lock<std::mutex> lockWait(Sync_OverTime_Stat.mutexWait);
                     if ((WaitFlag::INUSE == Sync_OverTime_Stat.useflag) &&
                         (msg_head.sn == (uint32_t)Sync_OverTime_Stat.seqnum)) {
@@ -454,19 +466,16 @@ void vbs::rpc::transport::UTCPProxyTransport::handle_recv(const char* recv_buf, 
                         recv_lock.unlock();
 
                         Client_Stat_Record.rep_fail_num++;
-                        RpcLogInfo(RPC_PROXY, "handle recv err: sync overtime reply msg");
+                        RpcLogInfo(RPC_CLIENT, "client recv a response which is already timeout");
                     }
                 } else if ((msg_head.msg_type == RPC_MSG_STREAM_RES) || (msg_head.msg_type == RPC_MSG_STREAM_STOP)) {
                     // execute task immediately
                     auto ret = get_task_queue()->executeTaskImmediately(msg_head.sn, vbs::rpc::ReturnMessage::OK);
                     if (ret == false) {
-                        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT,
-                                    "handle recv err: err return but timeout reply msg");
                         recv_lock.unlock();
 
                         Client_Stat_Record.rep_fail_num++;
-                        RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT,
-                                    "handle recv err: err return but timeout reply msg");
+                        RpcLogInfo(RPC_CLIENT, "client recv a response which is already timeout");
                     }
                 } else if (msg_head.msg_type == RPC_MSG_FAIL) {
                     // seq find cond
@@ -480,13 +489,10 @@ void vbs::rpc::transport::UTCPProxyTransport::handle_recv(const char* recv_buf, 
                         auto ret = get_task_queue()->executeTaskImmediately(msg_head.sn, RPC_MSG_FAIL);
                         lockWaitsync.unlock();
                         if (ret == false) {
-                            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT,
-                                        "handle recv err: err return but timeout reply msg");
                             recv_lock.unlock();
 
                             Client_Stat_Record.rep_fail_num++;
-                            RpcLogError(RPC_PROXY, vbs::rpc::ReturnMessage::TIMEOUT,
-                                        "handle recv err: err return but timeout reply msg");
+                            RpcLogInfo(RPC_CLIENT, "client recv a response which is already timeout");
                         }
                     }
                 } else if (msg_head.msg_type == RPC_MSG_EVENT) {
@@ -505,7 +511,7 @@ void vbs::rpc::transport::UTCPProxyTransport::handle_recv(const char* recv_buf, 
                                 dcdr.deserialize(interface_name_r);
                                 dcdr.deserialize(operation_name_r);
                             } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                                RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                                RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                                             "handle recv get interface&operation name caught exception: "
                                                 << ex.what());  // LCOV_EXCL_STOP
                             }
@@ -528,26 +534,24 @@ void vbs::rpc::transport::UTCPProxyTransport::handle_recv(const char* recv_buf, 
                     if (msg_head.body_len == MSG_TAILER_SIZE) {
                         recv_lock.unlock();
                         Client_Stat_Record.rep_success_num++;
-                        RpcLogInfo(RPC_PROXY, "handle recv: receive heartbeat msg msg_type: "
-                                                  << msg_head.msg_type << "heartbeat_flag is: " << heartbeat_flag);
+                        RpcLogInfo(RPC_CLIENT, "handle recv: receive heartbeat msg msg_type: "
+                                                   << msg_head.msg_type << "heartbeat_flag is: " << heartbeat_flag);
                     } else {
                         recv_lock.unlock();
                         Client_Stat_Record.rep_fail_num++;
-                        RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                    "handle recv err: err receive heartbeat msg msg_size is: "
-                                        << msg_head.body_len << "heartbeat_flag is: " << heartbeat_flag);
+                        RpcLogWarning(RPC_CLIENT, "handle recv err: err receive heartbeat msg msg_size is: "
+                                                      << msg_head.body_len << "heartbeat_flag is: " << heartbeat_flag);
                     }
                 } else {
                     recv_lock.unlock();
 
                     Client_Stat_Record.rep_fail_num++;
-                    RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                "handle recv err: err reply msg msg_type: " << msg_head.msg_type);
+                    RpcLogWarning(RPC_CLIENT, "handle recv err: err reply msg msg_type: " << msg_head.msg_type);
                 }
 
             } else {
                 Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR, "handle recv err: not received a cdr message");
+                RpcLogWarning(RPC_CLIENT, "handle recv err: not received a cdr message");
                 recv_lock.unlock();  // LCOV_EXCL_STOP
             }
         }
@@ -566,7 +570,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::sync_send(const char* const int
         try {
             scdr.reset();
             scdr.jump(32);
-            RpcLogInfo(RPC_PROXY, "interface is " << interface_name << " operation is " << operation_name);
+            RpcLogDebug(RPC_CLIENT, "interface is " << interface_name << " operation is " << operation_name);
             scdr.serialize(interface_name);
             scdr.serialize(operation_name);
             if (request != NULL) {
@@ -589,12 +593,12 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::sync_send(const char* const int
             scdr << msg_seq;
             scdr << length;
 
-            RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
-                                           << magic_num << " msgcode " << msg_code << " seq " << msg_seq << " length "
-                                           << length << " connect flag " << connect_flag);
+            RpcLogInfo(RPC_CLIENT, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
+                                            << magic_num << " msgcode " << msg_code << " seq " << msg_seq << " length "
+                                            << length << " connect flag " << connect_flag);
 
         } catch (std::exception& ex) {  // LCOV_EXCL_START
-            RpcLogError(RPC_PROXY, ReturnMessage::SERIALIZE_FAILED, "sync send caught exception: " << ex.what());
+            RpcLogError(RPC_CLIENT, ReturnMessage::SERIALIZE_FAILED, "sync send caught exception: " << ex.what());
             socket_lock.unlock();
             return vbs::rpc::ReturnMessage::SERIALIZE_FAILED;  // LCOV_EXCL_STOP
         }
@@ -605,7 +609,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::sync_send(const char* const int
             std::unique_lock<std::mutex> lockWait(Sync_OverTime_Stat.mutexWait);
 
             if (Sync_OverTime_Stat.useflag == WaitFlag::INUSE) {
-                RpcLogError(RPC_PROXY, ReturnMessage::OUT_OF_RESOURCES, "sync too many requests\n");
+                RpcLogWarning(RPC_CLIENT, "sync too many requests\n");
                 socket_lock.unlock();
                 return vbs::rpc::ReturnMessage::OUT_OF_RESOURCES;
             }
@@ -635,11 +639,12 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::sync_send(const char* const int
             if ((cvsts == std::cv_status::timeout) && (Sync_OverTime_Stat.recv_pkt == false)) {
                 Sync_OverTime_Stat.useflag = WaitFlag::UNUSED;
                 Sync_OverTime_Stat.seqnum = 0;
-                if (heartbeat_flag > CLIENT_HEARTBEAT_COUNT) {
-                    RpcLogError(RPC_PROXY, ReturnMessage::SERVER_NOT_RESPONDING, "remote server is not responding");
+                if (heartbeat_flag > m_proxyMB->m_heartbeat_threshold_count) {
+                    RpcLogWarning(RPC_CLIENT, "remote server is not responding");
                     return vbs::rpc::ReturnMessage::SERVER_NOT_RESPONDING;
                 } else {
-                    RpcLogError(RPC_PROXY, ReturnMessage::TIMEOUT, "remote func timeout");
+                    RpcLogWarning(RPC_CLIENT, "client send request timeout, interface: "
+                                                  << interface_name << ", operation: " << operation_name);
                     return vbs::rpc::ReturnMessage::TIMEOUT;
                 }
             } else if (Sync_OverTime_Stat.useflag == WaitFlag::INUSE) {
@@ -661,7 +666,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::sync_send(const char* const int
                                 dcdr.deserialize(interface_name_r);
                                 dcdr.deserialize(operation_name_r);
                             } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                                RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                                RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                                             "sync send get interface&operation name caught exception: "
                                                 << ex.what());  // LCOV_EXCL_STOP
                             }
@@ -681,20 +686,19 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::sync_send(const char* const int
                                     usr_ret = server_func_ret;
 
                                     if (msg_tail != RPCTAIL_MAGICNUM) {
-                                        RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                                    "remote msg tail err tail is: "
-                                                        << std::to_string(msg_tail) << " local msg tail is"
-                                                        << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_LINE
+                                        RpcLogWarning(RPC_CLIENT,
+                                                      "remote msg tail err tail is: "
+                                                          << std::to_string(msg_tail) << " local msg tail is"
+                                                          << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_LINE
                                     }
                                 } catch (...) {  // LCOV_EXCL_START
-                                    RpcLogInfo(RPC_PROXY,
+                                    RpcLogInfo(RPC_CLIENT,
                                                "remote rpc server dose not support msg tail");  // LCOV_EXCL_STOP
                                 }
                                 Client_Stat_Record.rep_success_num++;
                             } else {
                                 Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                                RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                            "ERROR: Bad reply, reply to other operation");
+                                RpcLogWarning(RPC_CLIENT, "ERROR: Bad reply, reply to other operation");
                                 usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;  // LCOV_EXCL_STOP
                             }
                         } else if (code == -1) {
@@ -704,25 +708,23 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::sync_send(const char* const int
                             try {
                                 dcdr.deserialize(err_return);
                                 dcdr.deserialize(errormsg);
-                                RpcLogInfo(RPC_PROXY, "server return : " << err_return << " err: " << errormsg.data());
+                                RpcLogInfo(RPC_CLIENT, "server return : " << err_return << " err: " << errormsg.data());
                             } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                                RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                                RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                                             "sync send code -1 caught exception: " << ex.what());
                                 err_return = vbs::rpc::ReturnMessage::DESERIALIZE_FAILED;  // LCOV_EXCL_STOP
                             }
                             usr_ret = err_return;
                         } else {
                             Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                            RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                        "ERROR: CDR message is not a reply or error message");
+                            RpcLogWarning(RPC_CLIENT, "ERROR: CDR message is not a reply or error message");
                             usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;  // LCOV_EXCL_STOP
                         }
                     }
                 } else {
-                    RpcLogError(RPC_PROXY, ReturnMessage::CLIENT_INTERNAL_ERROR,
-                                "ERROR: sync receive err because receive func return "  // LCOV_EXCL_START
-                                    << "msg_size is: " << rpc_message_size
-                                    << "msg_head body length is: " << msg_head.body_len);
+                    RpcLogWarning(RPC_CLIENT, "ERROR: sync receive err because receive func return "  // LCOV_EXCL_START
+                                                  << "msg_size is: " << rpc_message_size
+                                                  << "msg_head body length is: " << msg_head.body_len);
                     usr_ret = vbs::rpc::ReturnMessage::CLIENT_INTERNAL_ERROR;  // LCOV_EXCL_STOP
                 }
                 Sync_OverTime_Stat.useflag = WaitFlag::UNUSED;
@@ -733,8 +735,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::sync_send(const char* const int
             Client_Stat_Record.req_fail_num++;
             scdr.reset();
             socket_lock.unlock();
-            RpcLogError(RPC_PROXY, ReturnMessage::SERVER_NOT_FOUND,
-                        "ERROR: utcp sync send err because remote server not connected");
+            RpcLogWarning(RPC_CLIENT, "ERROR: utcp sync send err because remote server not connected");
             return vbs::rpc::ReturnMessage::SERVER_NOT_FOUND;
         }
     }
@@ -749,11 +750,13 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::async_send_handle(
 
     bool ret = get_task_queue()->addTaskUnified(interface_name, operation_name, seq, func, expire, this);
     if (!ret) {
+        RpcLogWarning(RPC_CLIENT, "client fail to add async task, interface: " << interface_name << ", operation: "
+                                                                               << operation_name << ", sn: " << seq);
         return vbs::rpc::ReturnMessage::NOT_ENABLED;
     }
 
-    RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] async_send_handle: send buffer size " << std::showbase << std::hex
-                                   << send_size << " seqnum " << seq);
+    RpcLogInfo(RPC_CLIENT, "[Line:" << __LINE__ << "] async_send_handle: send buffer size " << std::showbase << std::hex
+                                    << send_size << " seqnum " << seq);
 
     if (send(send_buffer, send_size)) {
         Client_Stat_Record.req_success_num++;
@@ -782,7 +785,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::async_send(
     try {
         scdr.reset();
         scdr.jump(32);
-        RpcLogInfo(RPC_PROXY, "interface is " << interface_name << " operation is " << operation_name);
+        RpcLogDebug(RPC_CLIENT, "interface is " << interface_name << " operation is " << operation_name);
         scdr.serialize(interface_name);
         scdr.serialize(operation_name);
         if (request != NULL) {
@@ -804,11 +807,11 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::async_send(
         scdr << msg_seq;
         scdr << length;
 
-        RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] async_send: magic " << std::showbase << std::hex << magic_num
-                                       << " msgcode " << msg_code << " seq " << msg_seq << " length " << length);
+        RpcLogInfo(RPC_CLIENT, "[Line:" << __LINE__ << "] async_send: magic " << std::showbase << std::hex << magic_num
+                                        << " msgcode " << msg_code << " seq " << msg_seq << " length " << length);
 
     } catch (std::exception& ex) {  // LCOV_EXCL_START
-        RpcLogError(RPC_PROXY, ReturnMessage::SERIALIZE_FAILED, "async send caught exception: " << ex.what());
+        RpcLogError(RPC_CLIENT, ReturnMessage::SERIALIZE_FAILED, "async send caught exception: " << ex.what());
         socket_lock.unlock();
         return vbs::rpc::ReturnMessage::SERIALIZE_FAILED;  // LCOV_EXCL_STOP
     }
@@ -823,7 +826,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::async_send(
 
         } catch (...) {
             socket_lock.unlock();
-            RpcLogError(RPC_PROXY, ReturnMessage::CATCH_EXCEPTION, "catch exception: async send");
+            RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception: async send");
             return ReturnMessage::CLIENT_INTERNAL_ERROR;
         }
 
@@ -831,8 +834,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::async_send(
         Client_Stat_Record.req_fail_num++;
         scdr.reset();
         socket_lock.unlock();
-        RpcLogError(RPC_PROXY, ReturnMessage::SERVER_NOT_FOUND,
-                    "ERROR: async send err because remote server not connected");
+        RpcLogWarning(RPC_CLIENT, "ERROR: async send err because remote server not connected");
         return vbs::rpc::ReturnMessage::SERVER_NOT_FOUND;
     }
 
@@ -874,7 +876,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::fire_forget_send(const char* in
         try {
             scdr.reset();
             scdr.jump(32);
-            RpcLogInfo(RPC_PROXY, "interface is " << interface_name << " operation is " << operation_name);
+            RpcLogDebug(RPC_CLIENT, "interface is " << interface_name << " operation is " << operation_name);
             scdr.serialize(interface_name);
             scdr.serialize(operation_name);
             if (request != NULL) {
@@ -897,12 +899,12 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::fire_forget_send(const char* in
             scdr << msg_seq;
             scdr << length;
 
-            RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
-                                           << magic_num << " msgcode " << msg_code << " seq " << msg_seq << " length "
-                                           << length);
+            RpcLogInfo(RPC_CLIENT, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
+                                            << magic_num << " msgcode " << msg_code << " seq " << msg_seq << " length "
+                                            << length);
 
         } catch (std::exception& ex) {  // LCOV_EXCL_START
-            RpcLogError(RPC_PROXY, ReturnMessage::SERIALIZE_FAILED, "fire forget caught exception: " << ex.what());
+            RpcLogError(RPC_CLIENT, ReturnMessage::SERIALIZE_FAILED, "fire forget caught exception: " << ex.what());
             socket_lock.unlock();
             return vbs::rpc::ReturnMessage::SERIALIZE_FAILED;  // LCOV_EXCL_STOP
         }
@@ -913,7 +915,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::fire_forget_send(const char* in
             std::unique_lock<std::mutex> lockWait(Sync_OverTime_Stat.mutexWait);
 
             if (Sync_OverTime_Stat.useflag == WaitFlag::INUSE) {
-                RpcLogError(RPC_PROXY, ReturnMessage::OUT_OF_RESOURCES, "sync too many requests\n");
+                RpcLogWarning(RPC_CLIENT, "sync too many requests\n");
                 socket_lock.unlock();
                 return vbs::rpc::ReturnMessage::OUT_OF_RESOURCES;
             }
@@ -937,8 +939,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::fire_forget_send(const char* in
             Client_Stat_Record.req_fail_num++;
             scdr.reset();
             socket_lock.unlock();
-            RpcLogError(RPC_PROXY, ReturnMessage::SERVER_NOT_FOUND,
-                        "ERROR: sync send err because remote server not connected");
+            RpcLogWarning(RPC_CLIENT, "ERROR: sync send err because remote server not connected");
             return vbs::rpc::ReturnMessage::SERVER_NOT_FOUND;
         }
     }
@@ -953,13 +954,15 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
     std::string event_name = m_interface_name + m_operation_name;
     uint32_t seq;
     uint32_t length;
+    bool is_register = (func != nullptr) ? true : false;
 
+    std::unique_lock<std::mutex> lock(sync_thread_lock);
     socket_lock.lock();
     {
         try {
             scdr.reset();
             scdr.jump(32);
-            RpcLogInfo(RPC_PROXY, "interface is " << interface_name << " operation is " << operation_name);
+            RpcLogDebug(RPC_CLIENT, "interface is " << interface_name << " operation is " << operation_name);
             scdr.serialize(interface_name);
             scdr.serialize(operation_name);
 
@@ -968,7 +971,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
             scdr << magic_tail; /* msg tail magic num */
 
             int32_t magic_num = RPCHEAD_MAGICNUM;
-            int32_t msg_code = RPC_MSG_EVENT;
+            int32_t msg_code = is_register ? RPC_MSG_EVENT : RPC_MSG_EVENT_RESET;
             seq = Client_Stat_Record.req_num;
             Client_Stat_Record.req_num++;
             uint32_t msg_seq = seq;
@@ -980,11 +983,11 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
             scdr << msg_seq;
             scdr << length;
 
-            RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
-                                           << magic_num << " msgcode " << msg_code << " seq " << msg_seq << " length "
-                                           << length);
+            RpcLogInfo(RPC_CLIENT, "client register/unregister event, msg_type: " << msg_code
+                                                                                  << ", interface: " << interface_name
+                                                                                  << ", operation: " << operation_name);
         } catch (std::exception& ex) {  // LCOV_EXCL_START
-            RpcLogError(RPC_PROXY, ReturnMessage::SERIALIZE_FAILED, "event register caught exception: " << ex.what());
+            RpcLogError(RPC_CLIENT, ReturnMessage::SERIALIZE_FAILED, "event register caught exception: " << ex.what());
             socket_lock.unlock();
             return vbs::rpc::ReturnMessage::SERIALIZE_FAILED;  // LCOV_EXCL_STOP
         }
@@ -995,7 +998,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
             std::unique_lock<std::mutex> lockWait(Sync_OverTime_Stat.mutexWait);
 
             if (Sync_OverTime_Stat.useflag == WaitFlag::INUSE) {
-                RpcLogError(RPC_PROXY, ReturnMessage::OUT_OF_RESOURCES, "sync too many requests\n");
+                RpcLogWarning(RPC_CLIENT, "sync too many requests\n");
                 socket_lock.unlock();
                 return vbs::rpc::ReturnMessage::OUT_OF_RESOURCES;
             }
@@ -1021,11 +1024,12 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
             if ((cvsts == std::cv_status::timeout) && (Sync_OverTime_Stat.recv_pkt == false)) {
                 Sync_OverTime_Stat.useflag = WaitFlag::UNUSED;
                 Sync_OverTime_Stat.seqnum = 0;
-                if (heartbeat_flag > CLIENT_HEARTBEAT_COUNT) {
-                    RpcLogError(RPC_PROXY, ReturnMessage::SERVER_NOT_RESPONDING, "remote server is not responding");
+                if (heartbeat_flag > m_proxyMB->m_heartbeat_threshold_count) {
+                    RpcLogWarning(RPC_CLIENT, "remote server is not responding");
                     return vbs::rpc::ReturnMessage::SERVER_NOT_RESPONDING;
                 } else {
-                    RpcLogError(RPC_PROXY, ReturnMessage::TIMEOUT, "remote func timeout");
+                    RpcLogWarning(RPC_CLIENT, "client register/unregister event timeout, interface: "
+                                                  << interface_name << ", operation: " << operation_name);
                     return vbs::rpc::ReturnMessage::TIMEOUT;
                 }
             } else if (Sync_OverTime_Stat.useflag == WaitFlag::INUSE) {
@@ -1047,7 +1051,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
                                 dcdr.deserialize(interface_name_r);
                                 dcdr.deserialize(operation_name_r);
                             } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                                RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                                RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                                             "sync send get interface&operation name caught exception: "
                                                 << ex.what());  // LCOV_EXCL_STOP
                             }
@@ -1064,20 +1068,19 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
                                     usr_ret = server_func_ret;
 
                                     if (msg_tail != RPCTAIL_MAGICNUM) {
-                                        RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                                    "remote msg tail err tail is: "
-                                                        << std::to_string(msg_tail) << " local msg tail is"
-                                                        << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_LINE
+                                        RpcLogWarning(RPC_CLIENT,
+                                                      "remote msg tail err tail is: "
+                                                          << std::to_string(msg_tail) << " local msg tail is"
+                                                          << std::to_string(RPCTAIL_MAGICNUM));  // LCOV_EXCL_LINE
                                     }
                                 } catch (...) {  // LCOV_EXCL_START
-                                    RpcLogInfo(RPC_PROXY,
+                                    RpcLogInfo(RPC_CLIENT,
                                                "remote rpc server dose not support msg tail");  // LCOV_EXCL_STOP
                                 }
                                 Client_Stat_Record.rep_success_num++;
                             } else {
                                 Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                                RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                            "ERROR: Bad reply, reply to other operation");
+                                RpcLogWarning(RPC_CLIENT, "ERROR: Bad reply, reply to other operation");
                                 usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;  // LCOV_EXCL_STOP
                             }
                         } else if (code == RPC_MSG_FAIL) {
@@ -1087,23 +1090,22 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
                             try {
                                 dcdr.deserialize(err_return);
                                 dcdr.deserialize(errormsg);
-                                RpcLogInfo(RPC_PROXY, "server return : " << err_return << " err: " << errormsg.data());
+                                RpcLogInfo(RPC_CLIENT, "server return : " << err_return << " err: " << errormsg.data());
                             } catch (const std::exception& ex) {  // LCOV_EXCL_START
-                                RpcLogError(RPC_PROXY, ReturnMessage::DESERIALIZE_FAILED,
+                                RpcLogError(RPC_CLIENT, ReturnMessage::DESERIALIZE_FAILED,
                                             "sync send code -1 caught exception: " << ex.what());
                                 err_return = vbs::rpc::ReturnMessage::DESERIALIZE_FAILED;  // LCOV_EXCL_STOP
                             }
                             usr_ret = err_return;
                         } else {
                             Client_Stat_Record.rep_fail_num++;  // LCOV_EXCL_START
-                            RpcLogError(RPC_PROXY, ReturnMessage::MESSAGE_ERROR,
-                                        "ERROR: CDR message is not a reply or error message");
+                            RpcLogWarning(RPC_CLIENT, "ERROR: CDR message is not a reply or error message");
                             usr_ret = vbs::rpc::ReturnMessage::MESSAGE_ERROR;  // LCOV_EXCL_STOP
                         }
                     }
                 } else {
-                    RpcLogError(
-                        RPC_PROXY, ReturnMessage::CLIENT_INTERNAL_ERROR,
+                    RpcLogWarning(
+                        RPC_CLIENT,
                         "ERROR: sync receive err because msg size not equal msghead bodylength "  // LCOV_EXCL_START
                             << "msg_size is: " << rpc_message_size << "msg_head body length is: " << msg_head.body_len);
                     usr_ret = vbs::rpc::ReturnMessage::CLIENT_INTERNAL_ERROR;  // LCOV_EXCL_STOP
@@ -1111,7 +1113,11 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
                 Sync_OverTime_Stat.useflag = WaitFlag::UNUSED;
                 Sync_OverTime_Stat.seqnum = 0;
 
-                registerCallback(event_name, std::move(func));
+                if (is_register) {
+                    registerCallback(event_name, std::move(func));
+                } else {
+                    unregisterCallback(event_name);
+                }
 
                 return usr_ret;
             }
@@ -1119,8 +1125,7 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
             Client_Stat_Record.req_fail_num++;
             scdr.reset();
             socket_lock.unlock();
-            RpcLogError(RPC_PROXY, ReturnMessage::SERVER_NOT_FOUND,
-                        "ERROR: sync send err because remote server not connected");
+            RpcLogWarning(RPC_CLIENT, "ERROR: sync send err because remote server not connected");
             return vbs::rpc::ReturnMessage::SERVER_NOT_FOUND;
         }
     }
@@ -1128,8 +1133,8 @@ int32_t vbs::rpc::transport::UTCPProxyTransport::event_register(
     return vbs::rpc::ReturnMessage::OK;
 }
 
-void vbs::rpc::transport::UTCPProxyTransport::heartbeat() {
-    std::chrono::seconds expire(CLIENT_HEARTBEAT_TIMEOUT);
+void vbs::rpc::transport::UTCPProxyTransport::heartbeat(int32_t interval, int32_t threshold_count) {
+    std::chrono::seconds expire(interval);
 
     while (1) {
         std::unique_lock<std::mutex> lockWait(Heartbeat_OverTime_Stat.mutexWait);
@@ -1139,12 +1144,11 @@ void vbs::rpc::transport::UTCPProxyTransport::heartbeat() {
         std::cv_status cvsts = Heartbeat_OverTime_Stat.condWait.wait_for(lockWait, expire);
 
         if (cvsts == std::cv_status::timeout) {
-            if (heartbeat_flag > CLIENT_HEARTBEAT_COUNT) {
-                RpcLogError(RPC_PROXY, ReturnMessage::SERVER_NOT_RESPONDING,
-                            "heartbeat failed: " << heartbeat_flag << " times no heartbeat response");
+            if (heartbeat_flag > threshold_count) {
+                RpcLogDebug(RPC_CLIENT, "heartbeat failed: " << heartbeat_flag << " times no heartbeat response");
             }
             heartbeat_flag++;
-            RpcLogInfo(RPC_PROXY, "send heartbeat and heartbeat_flag is: " << heartbeat_flag);
+            RpcLogInfo(RPC_CLIENT, "send heartbeat and heartbeat_flag is: " << heartbeat_flag);
 
             uint32_t seq;
             uint32_t length;
@@ -1170,7 +1174,7 @@ void vbs::rpc::transport::UTCPProxyTransport::heartbeat() {
                     scdr << msg_seq;
                     scdr << length;
                 } catch (std::exception& ex) {  // LCOV_EXCL_START
-                    RpcLogError(RPC_PROXY, ReturnMessage::SERIALIZE_FAILED,
+                    RpcLogError(RPC_CLIENT, ReturnMessage::SERIALIZE_FAILED,
                                 "heartbeat caught exception: " << ex.what());
                     socket_lock.unlock();
                     continue;  // LCOV_EXCL_STOP
@@ -1180,8 +1184,7 @@ void vbs::rpc::transport::UTCPProxyTransport::heartbeat() {
 
                 if (connect_flag) {
                     if (Heartbeat_OverTime_Stat.useflag == WaitFlag::INUSE) {
-                        RpcLogError(RPC_PROXY, ReturnMessage::OUT_OF_RESOURCES,
-                                    "heartbeat sync send too many requests\n");
+                        RpcLogWarning(RPC_CLIENT, "heartbeat sync send too many requests\n");
                         socket_lock.unlock();
                         continue;
                     }
@@ -1199,13 +1202,13 @@ void vbs::rpc::transport::UTCPProxyTransport::heartbeat() {
                         Heartbeat_OverTime_Stat.seqnum = 0;
                         Client_Stat_Record.req_fail_num++;
                         socket_lock.unlock();
-                        RpcLogError(RPC_PROXY, ReturnMessage::SEND_FAILED, "heartbeat send fail\n");  // LCOV_EXCL_STOP
+                        RpcLogWarning(RPC_CLIENT, "heartbeat send fail\n");  // LCOV_EXCL_STOP
                     }
                 } else {
                     Client_Stat_Record.req_fail_num++;
                     scdr.reset();
                     socket_lock.unlock();
-                    RpcLogError(RPC_PROXY, ReturnMessage::SERVER_NOT_FOUND, "heartbeat server not found\n");
+                    RpcLogWarning(RPC_CLIENT, "heartbeat server not found\n");
                 }
             }
         } else {
@@ -1246,7 +1249,7 @@ void vbs::rpc::transport::UTCPProxyTransport::client_offline(const char* interfa
         try {
             scdr.reset();
             scdr.jump(32);
-            RpcLogInfo(RPC_PROXY, "client offline interface is " << interface_name);
+            RpcLogInfo(RPC_CLIENT, "client offline interface is " << interface_name);
             scdr.serialize(interface_name);
 
             int32_t magic_tail = RPCTAIL_MAGICNUM;
@@ -1264,11 +1267,11 @@ void vbs::rpc::transport::UTCPProxyTransport::client_offline(const char* interfa
             scdr << msg_seq;
             scdr << length;
 
-            RpcLogInfo(RPC_PROXY, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
-                                           << magic_num << " msgcode " << msg_code << " seq " << msg_seq << " length "
-                                           << length);
+            RpcLogInfo(RPC_CLIENT, "[Line:" << __LINE__ << "] handle_recv: magic " << std::showbase << std::hex
+                                            << magic_num << " msgcode " << msg_code << " seq " << msg_seq << " length "
+                                            << length);
         } catch (std::exception& ex) {  // LCOV_EXCL_START
-            RpcLogError(RPC_PROXY, ReturnMessage::SERIALIZE_FAILED, "event register caught exception: " << ex.what());
+            RpcLogError(RPC_CLIENT, ReturnMessage::SERIALIZE_FAILED, "event register caught exception: " << ex.what());
             socket_lock.unlock();
             return;  // LCOV_EXCL_STOP
         }
@@ -1279,7 +1282,7 @@ void vbs::rpc::transport::UTCPProxyTransport::client_offline(const char* interfa
             std::unique_lock<std::mutex> lockWait(Sync_OverTime_Stat.mutexWait);
 
             if (Sync_OverTime_Stat.useflag == WaitFlag::INUSE) {
-                RpcLogError(RPC_PROXY, ReturnMessage::OUT_OF_RESOURCES, "sync too many requests\n");
+                RpcLogWarning(RPC_CLIENT, "sync too many requests\n");
                 socket_lock.unlock();
                 return;
             }

@@ -58,7 +58,7 @@ server::ServerMB* RpcServerFactory::CreateServerMB(const std::string& service_na
 
     MB_table[service_name] = MB;
 
-    RpcLogInfo(RPC_SERVER, "create server manage block success: " << service_name);
+    RpcLogInfo(RPC_SERVER, "server manage block is created: " << service_name);
 
     return MB;
 }
@@ -104,7 +104,8 @@ RpcServer* RpcServerFactory::CreateRpcServerInternal(RpcMessageType* req, RpcMes
 
     MB = CreateServerMB(rpcConfig.RpcXML_Server_get_service(), rpcConfig.RpcXML_Server_get_transport(),
                         rpcConfig.RpcXML_Server_get_ip(), rpcConfig.RpcXML_Server_get_threadpool_size(),
-                        rpcConfig.RpcXML_Server_get_discovery(), rpcConfig.RpcXML_Server_get_remote_address(),
+                        rpcConfig.RpcXML_Server_get_discovery_enable(),
+                        rpcConfig.RpcXML_Server_get_discovery_remote_address(),
                         rpcConfig.RpcXML_Server_get_discovery_transport());
     if (MB == nullptr) {
         RpcLogError(RPC_SERVER, ReturnMessage::SERVER_INTERNAL_ERROR, "create server manage block fail");

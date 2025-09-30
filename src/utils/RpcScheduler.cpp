@@ -93,7 +93,13 @@ class AsioTimer {
 class RpcTimerManager {
  public:
     RpcTimerManager() : timer_cnt(0), io_service_(), work_(io_service_) {
-        run_thread_ = new std::thread([&]() { io_service_.run(); });
+        run_thread_ = new std::thread([&]() {
+#if defined(__unix__)
+            std::string thread_name = "RPCTimerManager";
+            (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+#endif  // defined(__unix__)
+            io_service_.run();
+        });
     }
 
     ~RpcTimerManager() {

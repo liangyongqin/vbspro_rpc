@@ -47,6 +47,7 @@ void RpcClient::set_transport(vbs::rpc::transport::ProxyTransport& in_transport)
 
 RpcClient::~RpcClient() {
     client::RpcClientFactory::m_clientregister_notify.lock();
+    RpcLogInfo(RPC_CLIENT, "client is destroyed, interface: " << m_interface_name);
     auto itToDel = m_proxyMB->ClientRegistry.find(m_interface_name);
     if (itToDel != m_proxyMB->ClientRegistry.end()) {
         m_proxyMB->ClientRegistry.erase(itToDel);
@@ -92,36 +93,25 @@ void RpcClient::set_proxyMB(ProxyMB* in_proxyMB) {
         ret = m_proxyMB->m_discovery_proxy->run(static_cast<TransportType>(m_proxyMB->discovery_transport),
                                                 m_proxyMB->m_discovery_remote_addr);
         if (ret != ReturnMessage::OK) {
-            RpcLogError(RPC_DISCOVERY, vbs::rpc::ReturnMessage::INITIALIZE_ERROR, "run discovery transport fail: ");
+            RpcLogError(RPC_DISCOVERY, vbs::rpc::ReturnMessage::INITIALIZE_ERROR, "run discovery transport fail");
             return;
         }
+        int32_t wait_count = 0;
         while (!m_proxyMB->m_discovery_proxy->is_available()) {
             vbs::rpc::sleep(50);
+            wait_count++;
+            if (wait_count > 50) {
+                RpcLogWarning(RPC_CLIENT, "wait discovery proxy is available timeout");
+                break;
+            }
         }
 
-        // auto find_cb = [&](RpcDiscoveryType type, RpcDiscoveryMessageType *info) {
-        //     (void)info;
-        //     if (type == RpcDiscoveryType::OFFER) {
-        //         RpcOfferMessage *offer_info = dynamic_cast<RpcOfferMessage*>(info);
-        //         m_proxyMB->find_success = 1;
-        //         m_proxyMB->transport_type = static_cast<vbs::rpc::TransportType>(offer_info->transport_type);
-        //         m_proxyMB->m_proxyName = offer_info->service_name;
-        //         m_proxyMB->m_serverip = offer_info->ip;
-        //         m_proxyMB->host_id = offer_info->host_id;
-        //         m_proxyMB->init_transport();
-        //         transport = m_proxyMB->transport;
-
-        //         std::function<vbs::rpc::ProxyMB*()> func = [this]() { return m_proxyMB; };
-        //         vbs::rpc::client::RpcClientFactory::RegisterRpcProxyMB(m_proxyMB->m_proxyName, func);
-
-        //     } else if (type == RpcDiscoveryType::FAIL) {
-        //         m_proxyMB->find_success = 0;
-        //     } else {
-        //         m_proxyMB->find_success = -1;
-        //     }
-        // };
-
         auto discoveryTask = [this]() {
+#if defined(__unix__)
+            std::string thread_name = "RPCCdiscovery";
+            (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+#endif  // defined(__unix__)
+
             // 确保 find_cb 是一个可调用对象. 使用 lambda 捕获 `this` 指针, 调用 find_cb
             auto callback = [this](RpcDiscoveryType type, RpcDiscoveryMessageType* info) {
                 find_cb(type, info);
@@ -134,36 +124,19 @@ void RpcClient::set_proxyMB(ProxyMB* in_proxyMB) {
                 ret = m_proxyMB->m_discovery_proxy->find_service(find_info, callback);
                 std::this_thread::sleep_for(std::chrono::milliseconds(50 * try_count));
                 if (try_count > 50) {
-                    break;
+                    RpcLogInfo(RPC_CLIENT, "wait discovery proxy find_service time is too long");
                 }
             }
 
             delete find_info;
 
             if (ret != ReturnMessage::OK) {
-                RpcLogError(RPC_DISCOVERY, ret, "run discovery find_service fail: ");
+                RpcLogWarning(RPC_DISCOVERY, "run discovery find_service fail: " << ret);
             }
         };
 
         // 调用 schedule 来在某个线程中执行 Lambda 函数
         m_proxyMB->pool->schedule(discoveryTask);
-
-        // ret = m_proxyMB->m_discovery_proxy->find_service(find_info, find_cb);
-        // int32_t try_count = 0;
-        // while (ret != ReturnMessage::OK)
-        // {
-        //     try_count++;
-        //     ret = m_proxyMB->m_discovery_proxy->find_service(find_info, find_cb);
-        //     std::this_thread::sleep_for(std::chrono::milliseconds(50 * try_count));
-        //     if (try_count > 50) {
-        //         break;
-        //     }
-        // }
-
-        // if (ret != ReturnMessage::OK) {
-        //     RpcLogError(RPC_DISCOVERY, vbs::rpc::ReturnMessage::SERVER_NOT_FOUND, "run discovery find_service fail: ");
-        //     return;
-        // }
     }
 }
 
@@ -265,15 +238,13 @@ void RpcClientFactory::RegisterRpcProxyMB(const std::string& proxy_name, std::fu
 void RpcClientFactory::DestroyRpcClient(RpcClient* cli) {
     std::lock_guard<std::mutex> lock(vbs::rpc::client::RpcClientFactory::m_clientregister);
     if (nullptr == cli) {
-        RpcLogError(RPC_CLIENT, vbs::rpc::ReturnMessage::BAD_PARAMETER,
-                    "DestroyRpcClient input RpcClient ptr is nullptr");
+        RpcLogWarning(RPC_CLIENT, "DestroyRpcClient input RpcClient ptr is nullptr");
         return;
     }
     cli->del_client();
     if (cli->get_client_num() == 0) {
         // send destroy message to server
         { cli->client_offline(); }
-        RpcLogInfo(RPC_CLIENT, "DestroyRpcClient");
         delete cli;
     }
 }

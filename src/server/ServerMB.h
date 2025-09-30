@@ -62,7 +62,7 @@ class ServerMB {
 
     int32_t event_exit(vbsutil::ecdr::Cdr& scdr, request_handler& req_handler, uint32_t event_length);
 
-    void disconnection_handle(uint32_t conn_id);
+    void disconnection_handle(uint32_t conn_id, const std::string& session_id);
 
  private:
     int32_t enable_discovery(bool discovery, const std::string& remote_address, uint32_t discovery_trans_type);

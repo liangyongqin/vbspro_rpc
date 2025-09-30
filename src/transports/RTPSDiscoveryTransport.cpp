@@ -15,7 +15,6 @@
  */
 
 #include <cstdint>
-#include <thread>
 #include <mutex>
 #include <utils/RpcLog.h>
 #include <utils/RpcReturnCode.hpp>

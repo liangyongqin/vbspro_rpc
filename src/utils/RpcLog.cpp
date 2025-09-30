@@ -19,7 +19,7 @@
 namespace vbs {
 namespace rpc {
 
-RpcLogKind RpcLog::RpcLogLevel = RpcLogKind::Error;
+RpcLogKind RpcLog::RpcLogLevel = RpcLogKind::Info;
 
 void RpcLog::SetRpcLogLevel(RpcLogKind kind) {
     RpcLogLevel = kind;

@@ -20,12 +20,6 @@
 #include <cstdint>
 #include <mutex>
 
-#define CLIENT_THREAD_POOL 3U
-#define CLIENT_MEM_POOL 128U
-#define CLIENT_MEM_DEFAULT 1480U
-
-#define CLIENT_HEARTBEAT_COUNT 3U
-#define CLIENT_HEARTBEAT_TIMEOUT 10U
 namespace vbs {
 namespace rpc {
 typedef struct Client_Stat_Info {

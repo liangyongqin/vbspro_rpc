@@ -32,37 +32,43 @@ namespace vbs {
 namespace rpc {
 namespace rpcxml {
 
-struct RpcDiscovery {
+struct RpcDiscoveryConfig {
     bool enable;
     uint32_t transport_type;
     std::string remote_address;
 };
 
-struct RpcService {
+struct RpcServiceConfig {
     std::string profile_name;
     uint32_t transport_type;
     std::string ip;
     uint32_t threadpool_size;
     std::string service_name;
-    RpcDiscovery discovery;
+    RpcDiscoveryConfig discovery;
 };
 
-struct RpcServer {
+struct RpcServerConfig {
     std::string profile_name;
     std::string rpc_service;
     std::string interface_name;
     uint32_t event_depth;
 };
 
-struct RpcServiceProxy {
+struct RpcHeartbeatConfig {
+    int32_t interval;
+    int32_t threshold_count;
+};
+
+struct RpcServiceProxyConfig {
     std::string profile_name;
     TransportType transport_type;
     std::string server_ip;
     std::string service_proxy_name;
-    RpcDiscovery discovery;
+    RpcDiscoveryConfig discovery;
+    RpcHeartbeatConfig heartbeat;
 };
 
-struct RpcClient {
+struct RpcClientConfig {
     std::string profile_name;
     std::string rpc_service_proxy;
     std::string interface_name;
@@ -76,30 +82,35 @@ class RpcXMLParser {
 
     ~RpcXMLParser();
 
+    // client init
     int32_t RpcXML_Init_Client(const std::string profile_name);
 
+    // proxy
     uint32_t RpcXML_Client_get_transport();
 
     std::string RpcXML_Client_get_serverip();
 
     std::string RpcXML_Client_get_proxy();
 
+    // proxy discovery
+    bool RpcXML_Client_get_discovery_enable();
+
+    uint32_t RpcXML_Client_get_discovery_transport();
+
+    std::string RpcXML_Client_get_discovery_remote_address();
+
+    // proxy heartbeat
+    int32_t RpcXML_Client_get_heartbeat_interval();
+
+    int32_t RpcXML_Client_get_heartbeat_threshold_count();
+
+    // client interface
     std::string RpcXML_Client_get_class();
 
-    bool RpcXML_Proxy_get_discovery();
-
+    // server init
     int32_t RpcXML_Init_Server(const std::string profile_name);
 
-    uint32_t RpcXML_Proxy_get_discovery_transport();
-
-    std::string RpcXML_Proxy_get_remote_address();
-
-    bool RpcXML_Server_get_discovery();
-
-    uint32_t RpcXML_Server_get_discovery_transport();
-
-    std::string RpcXML_Server_get_remote_address();
-
+    // service
     uint32_t RpcXML_Server_get_transport();
 
     std::string RpcXML_Server_get_ip();
@@ -108,9 +119,17 @@ class RpcXMLParser {
 
     std::string RpcXML_Server_get_service();
 
-    std::string RpcXML_Server_get_class();
-
     uint32_t RpcXML_Server_get_event_depth();
+
+    // service discovery
+    bool RpcXML_Server_get_discovery_enable();
+
+    uint32_t RpcXML_Server_get_discovery_transport();
+
+    std::string RpcXML_Server_get_discovery_remote_address();
+
+    // server interface
+    std::string RpcXML_Server_get_class();
 
  private:
     XMLElement* parseRootElement(XMLDocument* doc, const char* name);
@@ -125,15 +144,17 @@ class RpcXMLParser {
 
     bool parseRpcLogLevel(XMLDocument* doc);
 
-    bool parseRpcDiscovery(XMLElement* element, RpcDiscovery& discovery);
+    bool parseRpcDiscovery(XMLElement* element, RpcDiscoveryConfig& discovery);
+
+    bool parseRpcHeartbeat(XMLElement* element, RpcHeartbeatConfig& heartbeat);
 
  private:
     bool m_loadfile;
     bool m_setlog;
-    RpcService rpcService;
-    RpcServer rpcServer;
-    RpcServiceProxy rpcServiceProxy;
-    RpcClient rpcClient;
+    RpcServiceConfig rpcServiceConfig;
+    RpcServerConfig rpcServerConfig;
+    RpcServiceProxyConfig rpcServiceProxyConfig;
+    RpcClientConfig rpcClientConfig;
     XMLDocument* doc;
 };
 

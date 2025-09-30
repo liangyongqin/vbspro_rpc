@@ -26,7 +26,7 @@ namespace rpc {
 
 enum class StreamStatus : int8_t { CONTINUE = 0, COMPLETE };
 
-enum class RequestMode : int8_t { SYNC = 0, ASYNC, FIRE_AND_FORGET, EVENT };
+enum class RequestMode : int8_t { SYNC = 0, ASYNC, FIRE_AND_FORGET, EVENT, RESET };
 
 class ServerContext {
  public:

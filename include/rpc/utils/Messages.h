@@ -38,6 +38,7 @@
 #define RPC_MSG_HEARTBEAT 8
 #define RPC_MSG_OFFLINE 9
 #define RPC_MSG_HANDSHAKE 10
+#define RPC_MSG_EVENT_RESET 11
 #define RPC_MSG_FAIL (-1)
 
 namespace vbs {

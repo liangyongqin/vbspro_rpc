@@ -85,7 +85,13 @@ class LocalTransportHandler {
     void run() {
         for (uint32_t i = 0; i < io_services_.size(); i++) {
             work_.emplace_back(asio::make_work_guard(io_services_[i]));
-            threads_.emplace_back([this, i]() { io_services_[i].run(); });
+            threads_.emplace_back([this, i]() {
+#if defined(__unix__)
+                std::string thread_name = "RPCSworker" + std::to_string(i);
+                (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+#endif  // defined(__unix__)
+                io_services_[i].run();
+            });
         }
     }
 
@@ -248,7 +254,7 @@ int32_t LocalServerTransport::sync_send(void* data, size_t dataLength, Session* 
 
     m_mutex.unlock();
 
-    RpcLogInfo(RPC_SERVER, "server send response : " << bytes_sent);
+    RpcLogDebug(RPC_SERVER, "server send response : " << bytes_sent);
 
     return ReturnMessage::OK;
 }
@@ -300,7 +306,7 @@ int32_t LocalServerTransport::async_send(void* data, size_t dataLength, Session*
 
     auto write_handler = [](const std::error_code& ec, std::size_t bytes_transferred) {
         if (!ec) {
-            RpcLogInfo(RPC_SERVER, "server send event : " << bytes_transferred);
+            RpcLogDebug(RPC_SERVER, "server send event : " << bytes_transferred);
         } else {
             RpcLogError(RPC_SERVER, ReturnMessage::SEND_FAILED, "server send event fail: " << ec.message());
         }
@@ -326,11 +332,11 @@ void LocalServerTransport::start_accept() {
     LocalSession* local_session = new LocalSession(m_handler->io_service(), this);
     m_accepting_session = local_session;
 
-    RpcLogInfo(RPC_SERVER, "Begin accept");
+    RpcLogInfo(RPC_SERVER, "local transport start to accept");
 
     auto handle_accept = [this, local_session](const std::error_code& ec) {
         if (ec) {
-            RpcLogError(RPC_SERVER, ReturnMessage::CATCH_EXCEPTION, "Acceptor failed: " << ec.message());
+            RpcLogWarning(RPC_SERVER, "Acceptor failed: " << ec.message());
             return;
         }
 
@@ -368,6 +374,7 @@ void LocalServerTransport::start_recv(LocalSession* local_session, uint32_t loca
                 RpcLogError(RPC_SERVER, ReturnMessage::RECV_FAILED, "read header fail, recv: " << dataToRead);
             }
         } else if (ec == asio::error::eof || ec == asio::error::connection_reset) {
+            RpcLogInfo(RPC_SERVER, "local transport async recv end, connection closed");
             m_manager->on_connection_destroyed(remote_address);
             // timer.print_average();
             // timer.reset();
@@ -385,8 +392,6 @@ void LocalServerTransport::start_recv(LocalSession* local_session, uint32_t loca
         local_session->close();
         delete local_session;
         m_mutex.unlock();
-
-        RpcLogInfo(RPC_SERVER, "async recv end");
     };
 
     asio::async_read(local_session->socket(), asio::buffer(local_session->buffer(), MSG_HEADER_SIZE), worker);

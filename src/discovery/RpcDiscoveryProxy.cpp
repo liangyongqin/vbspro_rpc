@@ -116,7 +116,7 @@ int32_t RpcDiscoveryProxy::run(TransportType type, const std::string& remote_add
         return ReturnMessage::OK;
     }
 
-    m_local_address = "/tmp/RpcD" + vbs::rpc::to_hex_string(vbs::rpc::get_process_id() & 0xFFFFFF);
+    m_local_address = "RpcD" + vbs::rpc::to_hex_string(vbs::rpc::get_process_id() & 0xFFFFFF);
 
     if (remote_address == "") {
         m_remote_address = RPC_MANAGER_PATH;
@@ -411,7 +411,7 @@ int32_t RpcDiscoveryProxy::send_message(vbsutil::ecdr::Cdr& scdr, RpcDiscoveryTy
 
     ret = m_transport->send(scdr.getBufferPointer(), msg_len, m_remote_address);
     if (ret != ReturnMessage::OK) {
-        RpcLogError(RPC_DISCOVERY, ret, "send fail");
+        RpcLogError(RPC_DISCOVERY, ret, "send fail:" << m_remote_address);
         return ret;
     }
 

@@ -44,6 +44,7 @@ class UNIXProxyTransportHandler;
  */
 class TCPProxyTransport : public vbs::rpc::transport::ProxyTransport {
  protected:
+    std::string m_server_ip;
     std::string serverAddress_;
     TCPProxyTransportHandler* m_handlerInfo;
     UNIXProxyTransportHandler* m_unixhandlerInfo;
@@ -139,7 +140,7 @@ class TCPProxyTransport : public vbs::rpc::transport::ProxyTransport {
     RPC_DllAPI int32_t fire_forget_send(const char* interface_name, const char* operation_name,
                                         const vbs::rpc::RpcMessageType* request);
 
-    RPC_DllAPI void heartbeat();
+    RPC_DllAPI void heartbeat(int32_t interval, int32_t threshold_count);
 
     RPC_DllAPI void clean_async();
 

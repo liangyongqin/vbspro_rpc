@@ -95,6 +95,8 @@ class RPCUSERDllExport ProxyMB {
     std::string m_serverip;
     std::string m_discovery_remote_addr;
     vbs::rpc::RpcDiscoveryProxy* m_discovery_proxy;
+    int32_t m_heartbeat_interval;
+    int32_t m_heartbeat_threshold_count;
 };
 
 } /* namespace rpc */

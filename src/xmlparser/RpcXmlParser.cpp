@@ -73,6 +73,7 @@ std::string RpcXMLErrorToString(tinyxml2::XMLError error) {
 }
 
 RpcXMLParser::RpcXMLParser(std::string xmlpath) : m_loadfile(false), m_setlog(false), doc(nullptr) {
+    bool parseRpcLogLevel_OK = false;
     tinyxml2::XMLError ret = XMLError::XML_SUCCESS;
 
     doc = new tinyxml2::XMLDocument;
@@ -81,31 +82,35 @@ RpcXMLParser::RpcXMLParser(std::string xmlpath) : m_loadfile(false), m_setlog(fa
     if (ret != XMLError::XML_SUCCESS) {
         RpcLogError(RPC_XML, ReturnMessage::XML_ERROR,
                     "Failed to load profile file: " << xmlpath << ", error code: " << RpcXMLErrorToString(ret));
-        m_loadfile = false;
+        delete doc;
+        doc = nullptr;
         return;
-    } else {
-        RpcLogInfo(RPC_XML, "Success to load profile file: " << xmlpath);
-        m_loadfile = true;
-        return;
-    }
-}
-
-RpcXMLParser::~RpcXMLParser() {
-    delete doc;
-}
-
-int32_t RpcXMLParser::RpcXML_Init_Client(const std::string profile_name) {
-    bool parseRpcClient_OK = false;
-    bool parseRpcServiceProxy_OK = false;
-    bool parseRpcLogLevel_OK = false;
-
-    if (m_loadfile == false) {
-        return vbs::rpc::ReturnMessage::XML_ERROR;
     }
 
     parseRpcLogLevel_OK = parseRpcLogLevel(doc);
     if (!parseRpcLogLevel_OK) {
         RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "parse RPC Log Level fail");
+        delete doc;
+        doc = nullptr;
+        return;
+    }
+
+    m_loadfile = true;
+
+    RpcLogInfo(RPC_XML, "Success to load profile file: " << xmlpath);
+}
+
+RpcXMLParser::~RpcXMLParser() {
+    if (doc != nullptr) {
+        delete doc;
+    }
+}
+
+int32_t RpcXMLParser::RpcXML_Init_Client(const std::string profile_name) {
+    bool parseRpcClient_OK = false;
+    bool parseRpcServiceProxy_OK = false;
+
+    if (m_loadfile == false) {
         return vbs::rpc::ReturnMessage::XML_ERROR;
     }
 
@@ -115,7 +120,7 @@ int32_t RpcXMLParser::RpcXML_Init_Client(const std::string profile_name) {
         return vbs::rpc::ReturnMessage::XML_ERROR;
     }
 
-    parseRpcServiceProxy_OK = parseRpcServiceProxy(doc, rpcClient.rpc_service_proxy.c_str());
+    parseRpcServiceProxy_OK = parseRpcServiceProxy(doc, rpcClientConfig.rpc_service_proxy.c_str());
     if (!parseRpcServiceProxy_OK) {
         RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "parse RPC Service Proxy fail");
         return vbs::rpc::ReturnMessage::XML_ERROR;
@@ -125,45 +130,46 @@ int32_t RpcXMLParser::RpcXML_Init_Client(const std::string profile_name) {
 }
 
 uint32_t RpcXMLParser::RpcXML_Client_get_transport() {
-    return rpcServiceProxy.transport_type;
+    return rpcServiceProxyConfig.transport_type;
 }
 
 std::string RpcXMLParser::RpcXML_Client_get_serverip() {
-    return rpcServiceProxy.server_ip;
+    return rpcServiceProxyConfig.server_ip;
 }
 
 std::string RpcXMLParser::RpcXML_Client_get_proxy() {
-    return rpcServiceProxy.service_proxy_name;
+    return rpcServiceProxyConfig.service_proxy_name;
 }
 
 std::string RpcXMLParser::RpcXML_Client_get_class() {
-    return rpcClient.interface_name;
+    return rpcClientConfig.interface_name;
 }
 
-bool RpcXMLParser::RpcXML_Proxy_get_discovery() {
-    return rpcServiceProxy.discovery.enable;
+bool RpcXMLParser::RpcXML_Client_get_discovery_enable() {
+    return rpcServiceProxyConfig.discovery.enable;
 }
 
-uint32_t RpcXMLParser::RpcXML_Proxy_get_discovery_transport() {
-    return rpcServiceProxy.discovery.transport_type;
+uint32_t RpcXMLParser::RpcXML_Client_get_discovery_transport() {
+    return rpcServiceProxyConfig.discovery.transport_type;
 }
 
-std::string RpcXMLParser::RpcXML_Proxy_get_remote_address() {
-    return rpcServiceProxy.discovery.remote_address;
+std::string RpcXMLParser::RpcXML_Client_get_discovery_remote_address() {
+    return rpcServiceProxyConfig.discovery.remote_address;
+}
+
+int32_t RpcXMLParser::RpcXML_Client_get_heartbeat_interval() {
+    return rpcServiceProxyConfig.heartbeat.interval;
+}
+
+int32_t RpcXMLParser::RpcXML_Client_get_heartbeat_threshold_count() {
+    return rpcServiceProxyConfig.heartbeat.threshold_count;
 }
 
 int32_t RpcXMLParser::RpcXML_Init_Server(const std::string profile_name) {
     bool parseRpcServer_OK = false;
     bool parseRpcService_OK = false;
-    bool parseRpcLogLevel_OK = false;
 
     if (m_loadfile == false) {
-        return vbs::rpc::ReturnMessage::XML_ERROR;
-    }
-
-    parseRpcLogLevel_OK = parseRpcLogLevel(doc);
-    if (!parseRpcLogLevel_OK) {
-        RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "parse RPC Log Level fail");
         return vbs::rpc::ReturnMessage::XML_ERROR;
     }
 
@@ -173,7 +179,7 @@ int32_t RpcXMLParser::RpcXML_Init_Server(const std::string profile_name) {
         return vbs::rpc::ReturnMessage::XML_ERROR;
     }
 
-    parseRpcService_OK = parseRpcService(doc, rpcServer.rpc_service.c_str());
+    parseRpcService_OK = parseRpcService(doc, rpcServerConfig.rpc_service.c_str());
     if (!parseRpcService_OK) {
         RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "parse RPC Service fail");
         return vbs::rpc::ReturnMessage::XML_ERROR;
@@ -182,40 +188,40 @@ int32_t RpcXMLParser::RpcXML_Init_Server(const std::string profile_name) {
     return vbs::rpc::ReturnMessage::OK;
 }
 
-bool RpcXMLParser::RpcXML_Server_get_discovery() {
-    return rpcService.discovery.enable;
+bool RpcXMLParser::RpcXML_Server_get_discovery_enable() {
+    return rpcServiceConfig.discovery.enable;
 }
 
 uint32_t RpcXMLParser::RpcXML_Server_get_discovery_transport() {
-    return rpcService.discovery.transport_type;
+    return rpcServiceConfig.discovery.transport_type;
 }
 
-std::string RpcXMLParser::RpcXML_Server_get_remote_address() {
-    return rpcService.discovery.remote_address;
+std::string RpcXMLParser::RpcXML_Server_get_discovery_remote_address() {
+    return rpcServiceConfig.discovery.remote_address;
 }
 
 uint32_t RpcXMLParser::RpcXML_Server_get_transport() {
-    return rpcService.transport_type;
+    return rpcServiceConfig.transport_type;
 }
 
 std::string RpcXMLParser::RpcXML_Server_get_ip() {
-    return rpcService.ip;
+    return rpcServiceConfig.ip;
 }
 
 uint32_t RpcXMLParser::RpcXML_Server_get_threadpool_size() {
-    return rpcService.threadpool_size;
+    return rpcServiceConfig.threadpool_size;
 }
 
 std::string RpcXMLParser::RpcXML_Server_get_service() {
-    return rpcService.service_name;
+    return rpcServiceConfig.service_name;
 }
 
 std::string RpcXMLParser::RpcXML_Server_get_class() {
-    return rpcServer.interface_name;
+    return rpcServerConfig.interface_name;
 }
 
 uint32_t RpcXMLParser::RpcXML_Server_get_event_depth() {
-    return rpcServer.event_depth;
+    return rpcServerConfig.event_depth;
 }
 
 // Internal interfaces
@@ -274,7 +280,7 @@ XMLElement* RpcXMLParser::parseRootElement(XMLDocument* doc, const char* name) {
  *  <remote_address>/tmp/RpcManager</remote_address>
  *</discovery>
  */
-bool RpcXMLParser::parseRpcDiscovery(XMLElement* element, RpcDiscovery& discovery) {
+bool RpcXMLParser::parseRpcDiscovery(XMLElement* element, RpcDiscoveryConfig& discovery) {
     XMLElement* rpcDiscoveryElement = nullptr;
 
     rpcDiscoveryElement = element->FirstChildElement("enable");
@@ -339,57 +345,58 @@ bool RpcXMLParser::parseRpcService(XMLDocument* doc, const char* profileName) {
             continue;
         }
 
-        rpcService.profile_name = currentProfileName;
+        rpcServiceConfig.profile_name = currentProfileName;
 
         // discovery type
         rpcServiceChildElement = rpcServiceElement->FirstChildElement("discovery");
         if (rpcServiceChildElement == nullptr) {
-            rpcService.discovery.enable = false;
-            rpcService.discovery.remote_address = "";
+            rpcServiceConfig.discovery.enable = false;
+            rpcServiceConfig.discovery.remote_address = "";
         } else {
-            if (parseRpcDiscovery(rpcServiceChildElement, rpcService.discovery) == false) {
+            if (parseRpcDiscovery(rpcServiceChildElement, rpcServiceConfig.discovery) == false) {
                 return false;
             }
         }
 
         // transport type
-        rpcService.transport_type = TransportType::NONE;
+        rpcServiceConfig.transport_type = TransportType::NONE;
         rpcServiceChildElement = rpcServiceElement->FirstChildElement("transport");
         if (rpcServiceChildElement == nullptr || rpcServiceChildElement->GetText() == nullptr) {
-            rpcService.transport_type |= TransportType::TCP;
+            rpcServiceConfig.transport_type |= TransportType::TCP;
         } else {
             std::string trans_type = rpcServiceChildElement->GetText();
             if (trans_type.find("UTCP") != std::string::npos || trans_type.find("utcp") != std::string::npos ||
                 trans_type.find("UTcp") != std::string::npos) {
-                rpcService.transport_type |= TransportType::UTCP;
+                rpcServiceConfig.transport_type |= TransportType::UTCP;
             } else if (trans_type.find("TCP") != std::string::npos || trans_type.find("tcp") != std::string::npos ||
                        trans_type.find("Tcp") != std::string::npos) {
-                rpcService.transport_type |= TransportType::TCP;
+                rpcServiceConfig.transport_type |= TransportType::TCP;
             }
             if (trans_type.find("UDS") != std::string::npos || trans_type.find("uds") != std::string::npos ||
                 trans_type.find("Uds") != std::string::npos) {
-                rpcService.transport_type |= TransportType::UDS;
+                rpcServiceConfig.transport_type |= TransportType::UDS;
             } else if (trans_type.find("Local") != std::string::npos || trans_type.find("LOCAL") != std::string::npos ||
                        trans_type.find("local") != std::string::npos) {
-                rpcService.transport_type |= TransportType::LOCAL;
+                rpcServiceConfig.transport_type |= TransportType::LOCAL;
             }
             if (trans_type.find("RTPS") != std::string::npos || trans_type.find("rtps") != std::string::npos) {
-                rpcService.transport_type |= TransportType::RTPS;
+                rpcServiceConfig.transport_type |= TransportType::RTPS;
             }
-            if (rpcService.transport_type == TransportType::NONE) {
+            if (rpcServiceConfig.transport_type == TransportType::NONE) {
                 RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "invalid transport in XML: TCP/UTCP/Local/UDS/RTPS");
                 return false;
             }
         }
 
         // ip
-        if ((rpcService.transport_type & TransportType::TCP) || (rpcService.transport_type & TransportType::UTCP)) {
+        if ((rpcServiceConfig.transport_type & TransportType::TCP) ||
+            (rpcServiceConfig.transport_type & TransportType::UTCP)) {
             rpcServiceChildElement = rpcServiceElement->FirstChildElement("ip");
             if (rpcServiceChildElement == nullptr || rpcServiceChildElement->GetText() == nullptr) {
                 RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"ip\" in XML");
                 return false;
             } else {
-                rpcService.ip = rpcServiceChildElement->GetText();
+                rpcServiceConfig.ip = rpcServiceChildElement->GetText();
             }
         }
 
@@ -402,14 +409,19 @@ bool RpcXMLParser::parseRpcService(XMLDocument* doc, const char* profileName) {
             rpcServiceChildElement = rpcServiceElement->FirstChildElement("max_client");
         }
         if (rpcServiceChildElement == nullptr || rpcServiceChildElement->GetText() == nullptr) {
-            rpcService.threadpool_size = 5;
+            rpcServiceConfig.threadpool_size = 5;
         } else {
             std::string threadpool_size = rpcServiceChildElement->GetText();
             if (threadpool_size == "Max" || threadpool_size == "max" || threadpool_size == "MAX") {
-                rpcService.threadpool_size = 5;
+                rpcServiceConfig.threadpool_size = 5;
                 RpcLogWarning(RPC_XML, "set <threadpool_size> to max is not supported , just use 5 threads");
             } else {
-                rpcService.threadpool_size = std::stoul(threadpool_size);
+                try {
+                    rpcServiceConfig.threadpool_size = std::stoul(threadpool_size);
+                } catch (const std::exception& e) {
+                    RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "Invalid number format for threadpool_size");
+                    return false;
+                }
             }
         }
 
@@ -419,7 +431,7 @@ bool RpcXMLParser::parseRpcService(XMLDocument* doc, const char* profileName) {
             RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"service_name\" in XML");
             return false;
         }
-        rpcService.service_name = rpcServiceChildElement->GetText();
+        rpcServiceConfig.service_name = rpcServiceChildElement->GetText();
 
         return true;
     }
@@ -446,7 +458,7 @@ bool RpcXMLParser::parseRpcServer(XMLDocument* doc, const char* profileName) {
             continue;
         }
 
-        rpcServer.profile_name = currentProfileName;
+        rpcServerConfig.profile_name = currentProfileName;
 
         // be compatible with rpc_service(new) and serviceName(old)
         rpcServerChildElement = rpcServerElement->FirstChildElement("rpc_service");
@@ -457,7 +469,7 @@ bool RpcXMLParser::parseRpcServer(XMLDocument* doc, const char* profileName) {
             RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"rpc_service\" in XML");
             return false;
         }
-        rpcServer.rpc_service = rpcServerChildElement->GetText();
+        rpcServerConfig.rpc_service = rpcServerChildElement->GetText();
 
         // be compatible with interface_name(new) and className(old)
         rpcServerChildElement = rpcServerElement->FirstChildElement("interface_name");
@@ -468,14 +480,19 @@ bool RpcXMLParser::parseRpcServer(XMLDocument* doc, const char* profileName) {
             RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"interface_name\" in XML");
             return false;
         }
-        rpcServer.interface_name = rpcServerChildElement->GetText();
+        rpcServerConfig.interface_name = rpcServerChildElement->GetText();
 
         // event_depth
         rpcServerChildElement = rpcServerElement->FirstChildElement("event_depth");
         if (rpcServerChildElement == nullptr || rpcServerChildElement->GetText() == nullptr) {
-            rpcServer.event_depth = 0;
+            rpcServerConfig.event_depth = 0;
         } else {
-            rpcServer.event_depth = std::stoi(rpcServerChildElement->GetText());
+            try {
+                rpcServerConfig.event_depth = std::stoi(rpcServerChildElement->GetText());
+            } catch (const std::exception& e) {
+                RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "Invalid number format for event_depth");
+                return false;
+            }
         }
 
         return true;
@@ -484,6 +501,44 @@ bool RpcXMLParser::parseRpcServer(XMLDocument* doc, const char* profileName) {
     RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "can not find rpc_server: " << profileName);
 
     return false;
+}
+
+/*
+ *<heartbeat>
+ *  <interval>10</interval>
+ *  <threshold_count>3</threshold_count>
+ *</heartbeat>
+ */
+bool RpcXMLParser::parseRpcHeartbeat(XMLElement* element, RpcHeartbeatConfig& heartbeat) {
+    XMLElement* rpcHeartbeatElement = nullptr;
+
+    rpcHeartbeatElement = element->FirstChildElement("interval");
+    if (rpcHeartbeatElement == nullptr || rpcHeartbeatElement->GetText() == nullptr) {
+        RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"heartbeat interval\" in XML");
+        return false;
+    } else {
+        try {
+            heartbeat.interval = std::stoi(rpcHeartbeatElement->GetText());
+        } catch (const std::exception& e) {
+            RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "Invalid number format for heartbeat interval");
+            return false;
+        }
+    }
+
+    rpcHeartbeatElement = element->FirstChildElement("threshold_count");
+    if (rpcHeartbeatElement == nullptr || rpcHeartbeatElement->GetText() == nullptr) {
+        RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"heartbeat threshold_count\" in XML");
+        return false;
+    } else {
+        try {
+            heartbeat.threshold_count = std::stoi(rpcHeartbeatElement->GetText());
+        } catch (const std::exception& e) {
+            RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "Invalid number format for heartbeat threshold_count");
+            return false;
+        }
+    }
+
+    return true;
 }
 
 bool RpcXMLParser::parseRpcServiceProxy(XMLDocument* doc, const char* profileName) {
@@ -503,26 +558,39 @@ bool RpcXMLParser::parseRpcServiceProxy(XMLDocument* doc, const char* profileNam
             continue;
         }
 
-        rpcServiceProxy.profile_name = currentProfileName;
+        rpcServiceProxyConfig.profile_name = currentProfileName;
+
+        // heartbeat type
+        rpcServiceProxyChildElement = rpcServiceProxyElement->FirstChildElement("heartbeat");
+        if (rpcServiceProxyChildElement == nullptr) {
+            rpcServiceProxyConfig.heartbeat.interval = 10;
+            rpcServiceProxyConfig.heartbeat.threshold_count = 3;
+        } else {
+            if (parseRpcHeartbeat(rpcServiceProxyChildElement, rpcServiceProxyConfig.heartbeat) == false) {
+                return false;
+            }
+        }
 
         // discovery type
         rpcServiceProxyChildElement = rpcServiceProxyElement->FirstChildElement("discovery");
         if (rpcServiceProxyChildElement == nullptr) {
-            rpcServiceProxy.discovery.enable = false;
-            rpcServiceProxy.discovery.remote_address = "";
+            rpcServiceProxyConfig.discovery.enable = false;
+            rpcServiceProxyConfig.discovery.remote_address = "";
         } else {
-            if (parseRpcDiscovery(rpcServiceProxyChildElement, rpcServiceProxy.discovery) == false) {
+            if (parseRpcDiscovery(rpcServiceProxyChildElement, rpcServiceProxyConfig.discovery) == false) {
                 return false;
-            } else {
-                return true;
             }
         }
 
+        if (rpcServiceProxyConfig.discovery.enable == true) {
+            return true;  // no need to parse transport/server_ip/proxy_name;
+        }
+
         // transport type
-        rpcServiceProxy.transport_type = TransportType::NONE;
+        rpcServiceProxyConfig.transport_type = TransportType::NONE;
         rpcServiceProxyChildElement = rpcServiceProxyElement->FirstChildElement("transport");
         if (rpcServiceProxyChildElement == nullptr || rpcServiceProxyChildElement->GetText() == nullptr) {
-            rpcServiceProxy.transport_type = TransportType::TCP;
+            rpcServiceProxyConfig.transport_type = TransportType::TCP;
         } else {
             std::string trans_type = rpcServiceProxyChildElement->GetText();
             if (trans_type.find("|") != std::string::npos) {
@@ -532,34 +600,34 @@ bool RpcXMLParser::parseRpcServiceProxy(XMLDocument* doc, const char* profileNam
             }
             if (trans_type.find("UTCP") != std::string::npos || trans_type.find("utcp") != std::string::npos ||
                 trans_type.find("UTcp") != std::string::npos) {
-                rpcServiceProxy.transport_type = TransportType::UTCP;
+                rpcServiceProxyConfig.transport_type = TransportType::UTCP;
             } else if (trans_type.find("TCP") != std::string::npos || trans_type.find("tcp") != std::string::npos ||
                        trans_type.find("Tcp") != std::string::npos) {
-                rpcServiceProxy.transport_type = TransportType::TCP;
+                rpcServiceProxyConfig.transport_type = TransportType::TCP;
             } else if (trans_type.find("UDS") != std::string::npos || trans_type.find("uds") != std::string::npos ||
                        trans_type.find("Uds") != std::string::npos) {
-                rpcServiceProxy.transport_type = TransportType::UDS;
+                rpcServiceProxyConfig.transport_type = TransportType::UDS;
             } else if (trans_type.find("Local") != std::string::npos || trans_type.find("LOCAL") != std::string::npos ||
                        trans_type.find("local") != std::string::npos) {
-                rpcServiceProxy.transport_type = TransportType::LOCAL;
+                rpcServiceProxyConfig.transport_type = TransportType::LOCAL;
             } else if (trans_type.find("RTPS") != std::string::npos || trans_type.find("rtps") != std::string::npos) {
-                rpcServiceProxy.transport_type = TransportType::RTPS;
+                rpcServiceProxyConfig.transport_type = TransportType::RTPS;
             }
-            if (rpcServiceProxy.transport_type == TransportType::NONE) {
+            if (rpcServiceProxyConfig.transport_type == TransportType::NONE) {
                 RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "invalid transport in XML: TCP/UTCP/Local/UDS/RTPS");
                 return false;
             }
         }
 
         // server_ip
-        if ((rpcServiceProxy.transport_type & TransportType::TCP) ||
-            (rpcServiceProxy.transport_type & TransportType::UTCP)) {
+        if ((rpcServiceProxyConfig.transport_type & TransportType::TCP) ||
+            (rpcServiceProxyConfig.transport_type & TransportType::UTCP)) {
             rpcServiceProxyChildElement = rpcServiceProxyElement->FirstChildElement("server_ip");
             if (rpcServiceProxyChildElement == nullptr || rpcServiceProxyChildElement->GetText() == nullptr) {
                 RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"server_ip\" in XML");
                 return false;
             } else {
-                rpcServiceProxy.server_ip = rpcServiceProxyChildElement->GetText();
+                rpcServiceProxyConfig.server_ip = rpcServiceProxyChildElement->GetText();
             }
         }
 
@@ -572,7 +640,7 @@ bool RpcXMLParser::parseRpcServiceProxy(XMLDocument* doc, const char* profileNam
             RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"service_proxy_name\" in XML");
             return false;
         }
-        rpcServiceProxy.service_proxy_name = rpcServiceProxyChildElement->GetText();
+        rpcServiceProxyConfig.service_proxy_name = rpcServiceProxyChildElement->GetText();
 
         return true;
     }
@@ -599,7 +667,7 @@ bool RpcXMLParser::parseRpcClient(XMLDocument* doc, const char* profileName) {
             continue;
         }
 
-        rpcClient.profile_name = currentProfileName;
+        rpcClientConfig.profile_name = currentProfileName;
 
         // rpc_service_proxy
         rpcClientChildElement = rpcClientElement->FirstChildElement("rpc_service_proxy");
@@ -607,7 +675,7 @@ bool RpcXMLParser::parseRpcClient(XMLDocument* doc, const char* profileName) {
             RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"rpc_service_proxy\" in XML");
             return false;
         }
-        rpcClient.rpc_service_proxy = rpcClientChildElement->GetText();
+        rpcClientConfig.rpc_service_proxy = rpcClientChildElement->GetText();
 
         // be compatible with interface_name(new) and className(old)
         rpcClientChildElement = rpcClientElement->FirstChildElement("interface_name");
@@ -618,7 +686,7 @@ bool RpcXMLParser::parseRpcClient(XMLDocument* doc, const char* profileName) {
             RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "missing \"interface_name\" in XML");
             return false;
         }
-        rpcClient.interface_name = rpcClientChildElement->GetText();
+        rpcClientConfig.interface_name = rpcClientChildElement->GetText();
 
         return true;
     }
@@ -631,9 +699,7 @@ bool RpcXMLParser::parseRpcClient(XMLDocument* doc, const char* profileName) {
 bool RpcXMLParser::parseRpcLogLevel(XMLDocument* doc) {
     XMLElement* rpcLogElement = nullptr;
     XMLElement* rpcLogLevelElement = nullptr;
-    XMLElement* evbsLogLevelElement = nullptr;
     std::string rpcLogLevel;
-    std::string evbsLogLevel;
 
     if (m_setlog) {
         return true;
@@ -660,23 +726,6 @@ bool RpcXMLParser::parseRpcLogLevel(XMLDocument* doc) {
             RpcLog::RpcLogLevel = RpcLogKind::Info;
         } else {
             RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "Not expected level: " << rpcLogLevel.c_str());
-            return false;
-        }
-    }
-
-    evbsLogLevelElement = rpcLogElement->FirstChildElement("evbs_level");
-    if (evbsLogLevelElement == nullptr) {
-        vbsutil::elog::Log::SetVerbosity(vbsutil::elog::Log::Kind::Error);
-    } else {
-        evbsLogLevel = evbsLogLevelElement->GetText();
-        if (std::strcmp(evbsLogLevel.c_str(), "Error") == 0) {
-            vbsutil::elog::Log::SetVerbosity(vbsutil::elog::Log::Kind::Error);
-        } else if (std::strcmp(evbsLogLevel.c_str(), "Debug") == 0) {
-            vbsutil::elog::Log::SetVerbosity(vbsutil::elog::Log::Kind::Debug);
-        } else if (std::strcmp(evbsLogLevel.c_str(), "Info") == 0) {
-            vbsutil::elog::Log::SetVerbosity(vbsutil::elog::Log::Kind::Info);
-        } else {
-            RpcLogError(RPC_XML, ReturnMessage::XML_ERROR, "Not expected level: " << evbsLogLevel.c_str());
             return false;
         }
     }

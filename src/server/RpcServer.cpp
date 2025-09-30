@@ -86,7 +86,7 @@ int32_t RpcServer::register_impl(server::RpcServerImpl* impl) {
 
     this->srv_mutex.unlock();
 
-    RpcLogInfo(RPC_SERVER, "server register impl success : " << this->interface_name);
+    RpcLogInfo(RPC_SERVER, "server register impl success with interface: " << this->interface_name);
 
     return ReturnMessage::OK;
 }
@@ -234,8 +234,9 @@ int32_t RpcServer::send_async_internal(uint32_t conn_id, uint32_t req_id, std::s
 
     if (op_handler->conn_map.count(conn_id) == 0) {
         op_handler->op_lock.unlock();
-        RpcLogErrorKeyT(RPC_SERVER, ReturnMessage::ILLEGAL_OPERATION, "RPC_SERVER_SEND",
-                        "send fail, invalid connection id : " << this->interface_name << " " << operation_name);
+        RpcLogErrorKeyT(
+            RPC_SERVER, ReturnMessage::ILLEGAL_OPERATION, "RPC_SERVER_SEND",
+            "send fail, invalid connection id : " << this->interface_name << " " << operation_name << " " << conn_id);
         return ReturnMessage::ILLEGAL_OPERATION;
     }
 
@@ -361,7 +362,8 @@ int32_t RpcServer::send_event_internal(uint32_t conn_id, std::string operation_n
         if (op_handler->event_map.count(conn_id) == 0) {
             op_handler->op_lock.unlock();
             RpcLogError(RPC_SERVER, ReturnMessage::ILLEGAL_OPERATION,
-                        "invalid connection id : " << this->interface_name << " " << operation_name);
+                        "send event fail, invalid connection id : " << this->interface_name << " " << operation_name
+                                                                    << " " << conn_id);
             return ReturnMessage::ILLEGAL_OPERATION;
         }
         op_handler->op_lock.unlock();

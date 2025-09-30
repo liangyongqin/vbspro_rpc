@@ -1,0 +1,42 @@
+# Backup GVim files.
+*~
+# Temporaly GVim files.
+*.swp
+# Build directory
+install/
+# Visual Studio user configuration files.
+.vscode
+*.vcxproj.user
+*.sdf
+*.opensdf
+*.suo
+*.o
+*.Po
+# Visual Studio build directories.
+Debug*/
+Release*/
+ipch/
+objs/
+bin/
+# Lib directory
+# Tags info
+tags
+cscope.out
+# Compiled python objects
+*.pyc
+# Installers
+*.tar.gz
+#ignore test tmp file
+thirdparty/systemtest/x64/
+thirdparty/systemtest/aarch64/
+thirdparty/systemtest/fsl-aarch64/
+thirdparty/systemtest/tmp/
+thirdparty/systemtest/autotest/Testing/
+thirdparty/systemtest/autotest/st/testcases/test_blackbox.py
+build
+.pre-commit-config.yaml
+#Don't ignore this files
+#.vscode/
+#build/
+#output/
+#lib/

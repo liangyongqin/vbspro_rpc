@@ -27,6 +27,8 @@
 #include <utils/Utilities.h>
 #include "../strategies/ThreadPoolStrategy.h"
 
+#define CLIENT_THREAD_POOL 3U
+
 namespace vbs {
 namespace rpc {
 
@@ -40,13 +42,16 @@ ProxyMB::ProxyMB() {
 }
 
 ProxyMB::ProxyMB(vbs::rpc::rpcxml::RpcXMLParser& rpcConfig) {
-    pool = NULL;
-    ;
     transport = NULL;
+
     m_discovery_proxy = &discovery_proxy;
-    discovery_flag = rpcConfig.RpcXML_Proxy_get_discovery();
-    discovery_transport = rpcConfig.RpcXML_Proxy_get_discovery_transport();
-    m_discovery_remote_addr = rpcConfig.RpcXML_Proxy_get_remote_address();
+    discovery_flag = rpcConfig.RpcXML_Client_get_discovery_enable();
+    discovery_transport = rpcConfig.RpcXML_Client_get_discovery_transport();
+    m_discovery_remote_addr = rpcConfig.RpcXML_Client_get_discovery_remote_address();
+
+    m_heartbeat_interval = rpcConfig.RpcXML_Client_get_heartbeat_interval();
+    m_heartbeat_threshold_count = rpcConfig.RpcXML_Client_get_heartbeat_threshold_count();
+
     pool = new vbs::rpc::strategy::ThreadPoolStrategy(CLIENT_THREAD_POOL);
 
     if (discovery_flag) {
@@ -124,27 +129,47 @@ void ProxyMB::init_transport() {
 #endif
     }
 
-    RpcLogInfo(RPC_CLIENT, "Create Rpc Proxy MB: init transport over");
+    RpcLogInfo(RPC_CLIENT, "proxy manage block create transport success: " << m_proxyName);
     if ((TransportType::TCP == transport_type) || (TransportType::LOCAL == transport_type)) {
         try {
             /* start recv thread
             * create recv handle for response recvive
             */
-            transport->getStrategy().schedule([this]() { transport->handle_recv(); });
+            transport->getStrategy().schedule([this]() {
+#if defined(__unix__)
+                std::string thread_name = "RPCCrecv";
+                (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+#endif  // defined(__unix__)
+                transport->handle_recv();
+            });
         } catch (...) {
             RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception: recv");
             throw;
         }
     } else if ((TransportType::UTCP == transport_type) || (TransportType::UDS == transport_type)) {
         if (transport->connect_flag == 0) {
-            transport->getStrategy().schedule([this]() { transport->reconnect(); });
+            transport->getStrategy().schedule([this]() {
+#if defined(__unix__)
+                std::string thread_name = "RPCCreconnect";
+                (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+#endif  // defined(__unix__)
+                transport->reconnect();
+            });
         }
     }
     try {
         /*
         * start heartbeat thread for send heartbeat to server
         */
-        transport->getStrategy().schedule([this]() { transport->heartbeat(); });
+        transport->getStrategy().schedule([this]() {
+#if defined(__unix__)
+            std::string thread_name = "RPCCheartbeat";
+            (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+#endif  // defined(__unix__)
+            RpcLogInfo(RPC_CLIENT, "proxy manage block start sending heartbeat, interval: "
+                                       << m_heartbeat_interval << ", threshold_count: " << m_heartbeat_threshold_count);
+            transport->heartbeat(m_heartbeat_interval, m_heartbeat_threshold_count);
+        });
     } catch (...) {
         RpcLogError(RPC_CLIENT, ReturnMessage::CATCH_EXCEPTION, "catch exception: heartbeat");
         throw;
